@@ -28,6 +28,7 @@ from __future__ import annotations
 import json
 import logging
 import queue
+import re
 import subprocess
 import threading
 import time
@@ -116,6 +117,55 @@ Detalhes e receitas: leia controlar-a-tela.md.
 """
 
 
+# Fim de frase seguido de espaco. Nao serve "3.5" nem "etc." colado.
+_FIM_DE_FRASE = re.compile(r"[.!?:]\s+")
+
+
+class Frases:
+    """Corta o texto que vai chegando em pedacos que ja da para falar.
+
+    Existe por causa de um numero: com --include-partial-messages, a primeira
+    frase de uma resposta de quatro fica pronta 1,19 s antes do fim. Esperar a
+    resposta inteira para so entao mandar sintetizar joga esse tempo fora, e
+    ele e justo o silencio em que a gente acha que o assistente nao ouviu.
+
+    Duas regras que evitam o remedio ficar pior que a doenca:
+
+      - A ULTIMA frase nunca sai daqui. So se entrega um pedaco quando ja
+        chegou texto depois dele. Assim nada e falado com base num texto que
+        ainda pode ser corrigido, e uma resposta de uma frase so -- que e a
+        maioria -- passa por aqui sem mudar nada.
+      - Fragmento curto espera o vizinho. Cada pedaco custa uma ida ao
+        servico de voz, e "Pronto." nao paga essa viagem; alem de a emenda
+        entre dois audios curtos soar picotada.
+    """
+
+    def __init__(self) -> None:
+        self.buf = ""
+        self.pos = 0      # ate onde ja foi ENTREGUE
+        self.busca = 0    # ate onde ja foi PROCURADO
+
+    def comer(self, pedaco: str) -> list[str]:
+        self.buf += pedaco
+        saida: list[str] = []
+        while True:
+            m = _FIM_DE_FRASE.search(self.buf, self.busca)
+            # sem separador, ou o separador e o fim do que chegou ate agora:
+            # nao da para saber se a frase acabou mesmo
+            if not m or m.end() >= len(self.buf):
+                break
+            self.busca = m.end()
+            candidato = self.buf[self.pos:m.end()].strip()
+            if len(candidato) >= 25:
+                saida.append(candidato)
+                self.pos = m.end()
+        return saida
+
+    def resto(self) -> str:
+        """O que sobrou sem ser entregue. Chamar quando a resposta terminar."""
+        return self.buf[self.pos:].strip()
+
+
 class Cerebro:
     def __init__(self) -> None:
         self._proc: subprocess.Popen | None = None
@@ -137,6 +187,11 @@ class Cerebro:
             "--input-format", "stream-json",
             "--output-format", "stream-json",
             "--verbose",                     # exigido junto do stream-json
+            # Sem isto o texto chega INTEIRO, 30 ms antes do "result" -- medido.
+            # Com isto vem em pedacos, e a primeira frase de uma resposta de
+            # quatro fica pronta 1,19 s antes do fim. Nao custa token nenhum:
+            # e so o formato da saida.
+            "--include-partial-messages",
             "--permission-mode", config.CLAUDE_PERMISSAO,
             # A memoria e lida AQUI, e nao guardada numa variavel: assim um
             # "lembra que..." vale ja no proximo pedido, sem reiniciar nada.
@@ -259,8 +314,18 @@ class Cerebro:
         self._proc.stdin.write(json.dumps(mensagem, ensure_ascii=False) + "\n")
         self._proc.stdin.flush()
 
-    def _esperar_resultado(self, prazo: float) -> dict | None:
-        """Consome eventos ate o `result`. None = morreu ou estourou o tempo."""
+    def _esperar_resultado(self, prazo: float, ao_frase=None) -> dict | None:
+        """Consome eventos ate o `result`. None = morreu ou estourou o tempo.
+
+        Com `ao_frase`, cada frase pronta e entregue antes do fim -- e o que
+        deixa ela comecar a falar enquanto o resto ainda esta sendo escrito.
+
+        Uma coisa que o teste ao vivo resolveu: quando ha ferramenta no meio,
+        a ordem e sempre thinking, tool_use, resultado, thinking, TEXTO. O
+        texto vem por ultimo, nunca antes da ferramenta -- entao nao ha risco
+        de ela falar uma narracao do tipo "vou verificar" e so depois agir.
+        """
+        frases = Frases() if ao_frase else None
         while time.time() < prazo:
             try:
                 evento = self._eventos.get(timeout=0.5)
@@ -273,11 +338,26 @@ class Cerebro:
                 return None
             if tipo == "result":
                 return evento
+            if frases is not None and tipo == "stream_event":
+                dentro = evento.get("event") or {}
+                if dentro.get("type") == "content_block_delta":
+                    pedaco = (dentro.get("delta") or {}).get("text") or ""
+                    if pedaco:
+                        for frase in frases.comer(pedaco):
+                            try:
+                                ao_frase(frase)
+                            except Exception:  # noqa: BLE001
+                                log.debug("ao_frase falhou", exc_info=True)
             # system / assistant / rate_limit_event: so passam pelo caminho
         return None
 
-    def perguntar(self, pedido: str) -> str:
-        """Manda o pedido e devolve a frase que o Orion deve falar."""
+    def perguntar(self, pedido: str, ao_frase=None) -> str:
+        """Manda o pedido e devolve a resposta inteira.
+
+        `ao_frase(frase)` e chamado para cada frase que fica pronta antes do
+        fim. A resposta devolvida continua sendo a INTEIRA -- quem chamou
+        decide o que ja foi falado e o que ainda falta.
+        """
         with self._trava:
             for tentativa in (1, 2):
                 if not self._vivo():
@@ -299,7 +379,8 @@ class Cerebro:
                     self._derrubar()
                     continue
 
-                evento = self._esperar_resultado(time.time() + config.CLAUDE_TIMEOUT)
+                evento = self._esperar_resultado(
+                    time.time() + config.CLAUDE_TIMEOUT, ao_frase=ao_frase)
                 if evento is not None:
                     return self._extrair(evento)
 

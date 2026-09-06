@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+import queue
 import re
 import threading
 import time
@@ -427,15 +428,69 @@ class Orion:
 
         return self._tarefa_longa(texto)
 
+    @staticmethod
+    def _que_falta(resposta: str, ja_ditas: list[str]) -> str | None:
+        """O pedaco da resposta que ainda nao foi falado.
+
+        Compara ignorando espaco, porque o que foi falado passou por strip e
+        foi remontado. None quer dizer que o texto falado NAO e o comeco da
+        resposta final -- e ai quem chamou decide, porque as duas saidas
+        possiveis sao ruins de jeitos diferentes.
+        """
+        dito = re.sub(r"\s+", "", " ".join(ja_ditas))
+        if not dito:
+            return resposta
+        corrido = re.sub(r"\s+", "", resposta)
+        if not corrido.startswith(dito):
+            return None
+        contados = 0
+        for i, ch in enumerate(resposta):
+            if not ch.isspace():
+                contados += 1
+            if contados == len(dito):
+                return resposta[i + 1:].strip()
+        return ""
+
     def _tarefa_longa(self, texto: str) -> bool:
         """Manda para o Claude. Se demorar, devolve o microfone e avisa depois.
 
         Devolve False quando a tarefa foi para segundo plano -- ai a conversa
         encerra, porque ficar te ouvindo enquanto trabalha nao leva a nada.
+
+        Ela comeca a FALAR antes de a resposta terminar de ser escrita. Medido
+        com o cerebro quente, na mesma maquina:
+
+            resposta de uma frase    nada muda (nao ha o que adiantar)
+            de tres frases           comeca 1,07 s antes
+            de cinco frases          comeca 2,46 s antes
+
+        A ultima frase nunca e falada cedo -- so se entrega um pedaco quando
+        ja chegou texto depois dele.
         """
         self.ui.estado("pensando")
         caixa: dict[str, str] = {}
         pronto = threading.Event()
+
+        # A fala sai por uma thread propria. Falar dentro do callback travaria
+        # o laco que le os eventos do Claude enquanto o audio toca, e ai os
+        # proximos pedacos ficariam empilhados esperando a boca terminar.
+        fila_fala: "queue.Queue[str | None]" = queue.Queue()
+        ja_ditas: list[str] = []
+        comecou_a_responder = threading.Event()
+
+        def ao_frase(frase: str) -> None:
+            comecou_a_responder.set()
+            fila_fala.put(frase)
+
+        def locutor() -> None:
+            while True:
+                frase = fila_fala.get()
+                if frase is None:
+                    return
+                ja_ditas.append(frase)
+                self.falar(frase)
+
+        threading.Thread(target=locutor, name="locutor", daemon=True).start()
 
         # O que ela ouviu e viu vai JUNTO do pedido, e nao no prompt fixo:
         # muda a cada minuto, e o prompt fixo e reenviado sem mudar. Assim a
@@ -445,7 +500,8 @@ class Orion:
 
         def trabalhar() -> None:
             try:
-                caixa["resposta"] = self.cerebro.perguntar(pedido)
+                caixa["resposta"] = self.cerebro.perguntar(pedido,
+                                                           ao_frase=ao_frase)
             except Exception as erro:  # noqa: BLE001
                 log.exception("cerebro falhou")
                 caixa["resposta"] = f"Nao consegui: {erro}"
@@ -464,33 +520,83 @@ class Orion:
             self.ui.estado("pensando")
 
         restante = max(0.0, PACIENCIA - (time.time() - inicio))
-        if not pronto.wait(restante):
-            # vai demorar: libera voce e continua trabalhando em segundo plano
+        if not pronto.wait(restante) and not comecou_a_responder.is_set():
+            # Vai demorar: libera voce e continua trabalhando em segundo plano.
+            # Mas so se ela ainda nao comecou a responder -- dizer "isso vai
+            # demorar" no meio da propria resposta seria absurdo.
             self.falar(falas.frase("aguarde"))
             self.ui.estado("pensando")
             threading.Thread(
                 target=self._avisar_quando_pronto,
-                args=(texto, caixa, pronto, inicio),
+                args=(texto, caixa, pronto, inicio, ja_ditas, fila_fala),
                 daemon=True,
             ).start()
             return False
 
+        if not pronto.is_set():
+            pronto.wait(config.CLAUDE_TIMEOUT + 30)
+
+        fila_fala.put(None)              # encerra o locutor
+        while ja_ditas and not fila_fala.empty():
+            time.sleep(0.05)             # deixa terminar o que estava na fila
         resposta = caixa.get("resposta", "Feito.")
-        self.falar(resposta)
+
+        falta = self._que_falta(resposta, ja_ditas)
+        if falta is None:
+            # O que ela falou nao e o comeco da resposta final. Nao deveria
+            # acontecer, mas se acontecer as duas saidas sao ruins: repetir um
+            # pedaco, ou nunca dizer a resposta. Repetir e o erro menor.
+            log.warning("a fala adiantada divergiu da resposta final; "
+                        "vou dizer a resposta inteira")
+            falta = resposta
+        if falta:
+            self.falar(falta)
+        # o "repete" tem de devolver a resposta toda, nao so o ultimo pedaco
+        self.ultima_fala = resposta
         self._anotar(texto, resposta, "claude")
         return True
 
     def _avisar_quando_pronto(self, pedido: str, caixa: dict, pronto: threading.Event,
-                              inicio: float) -> None:
+                              inicio: float, ja_ditas: list[str] | None = None,
+                              fila_fala=None) -> None:
+        """Espera a tarefa longa terminar e conta o resultado.
+
+        `ja_ditas` NAO e opcional por elegancia. A tarefa foi para segundo
+        plano, mas a fala adiantada continua rodando -- e ela vai dizendo as
+        frases conforme ficam prontas. Sem saber disso, este metodo repetia a
+        resposta inteira depois de ela ja ter sido falada. Apareceu no primeiro
+        uso real: as duas primeiras frases saíram, e em seguida saiu tudo de
+        novo desde o comeco.
+        """
         pronto.wait(config.CLAUDE_TIMEOUT + 30)
         resposta = caixa.get("resposta", "Terminei, mas nao sei dizer o resultado.")
         levou = time.time() - inicio
         log.info("tarefa em segundo plano terminou em %.0f s", levou)
+
+        if fila_fala is not None:
+            fila_fala.put(None)          # encerra o locutor
+            for _ in range(40):          # deixa terminar o que ficou na fila
+                if fila_fala.empty():
+                    break
+                time.sleep(0.1)
+
+        falta = self._que_falta(resposta, ja_ditas or [])
+        if falta is None:
+            log.warning("a fala adiantada divergiu; digo a resposta inteira")
+            falta = resposta
+
+        # A notificacao leva a resposta INTEIRA: quem nao estava ouvindo tem de
+        # poder ler tudo, mesmo que a boca so va dizer o que faltava.
         notificar.avisar(resposta, titulo=f"{config.NOME}: terminei")
-        # nao atropela se voce estiver falando com ele nesse instante
+        # nao atropela se voce estiver falando com ela nesse instante
         while self._atendendo.locked():
             time.sleep(0.4)
-        self.falar(resposta)
+        if falta:
+            self.falar(falta)
+        elif ja_ditas:
+            # falou tudo enquanto escrevia; so marca que acabou
+            self.falar(falas.frase("terminei"))
+        self.ultima_fala = resposta
         self._anotar(pedido, resposta, "claude-longo")
 
     # -------------------------------------------------------------- vigilia

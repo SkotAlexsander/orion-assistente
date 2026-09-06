@@ -114,5 +114,30 @@ print("\n--- continuidade: responder devolve se a conversa segue ---")
 conferir("pergunta comum mantem a conversa", str(orion.responder("que horas sao")), "True")
 conferir("tchau encerra a conversa", str(orion.responder("tchau")), "False")
 
+print()
+print("--- fala adiantada: o que ainda falta dizer ---")
+# Ela comeca a falar antes de a resposta terminar de ser escrita. O risco mora
+# aqui: errar esta conta faz ela repetir um pedaco ou -- pior -- nunca dizer a
+# resposta.
+_falta = Orion._que_falta
+for _rot, _resp, _ditas, _esp in [
+    ("nada foi falado ainda",
+     "Abri o Discord e entrei na call.", [],
+     "Abri o Discord e entrei na call."),
+    ("falou tudo menos a ultima frase",
+     "Primeira frase aqui. Segunda frase aqui. Terceira e ultima.",
+     ["Primeira frase aqui.", "Segunda frase aqui."], "Terceira e ultima."),
+    ("ja falou a resposta inteira",
+     "So uma frase. E outra.", ["So uma frase. E outra."], ""),
+    ("espaco a mais nao atrapalha",
+     "Uma  frase.   Outra frase.", ["Uma frase."], "Outra frase."),
+]:
+    conferir(_rot, repr(_falta(_resp, _ditas)), repr(_esp))
+
+# Divergiu: o que foi falado nao e o comeco da resposta. Tem de devolver None
+# para quem chamou decidir -- e a decisao la e repetir, nunca emudecer.
+conferir("divergencia devolve None",
+         str(_falta("A resposta certa e esta.", ["Vou verificar isso."])), "None")
+
 print(f"\n{'tudo passou' if not falhas else f'{falhas} falha(s)'}\n")
 raise SystemExit(1 if falhas else 0)
