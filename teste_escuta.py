@@ -69,9 +69,13 @@ def alimentar(ouvido: Ouvido, sinal: np.ndarray) -> threading.Thread:
 
 
 def gravar(sinal: np.ndarray, aproveitar: bool = False) -> np.ndarray | None:
+    # Sem dormir antes de gravar. Dormindo, a thread alimentadora empurra
+    # quase um segundo de áudio, e o gravador começa jogando fora o que
+    # estiver acumulado -- o que é certo em produção, onde a fila só tem
+    # áudio velho, mas aqui comia o começo da fala e a medição variava a cada
+    # execução. O blocos() já espera até 0,5 s pelo primeiro bloco.
     ouvido = Ouvido()
     alimentar(ouvido, sinal)
-    time.sleep(0.05)      # deixa a fila ter o que entregar
     return ouvido.gravar_fala(aproveitar_fila=aproveitar)
 
 

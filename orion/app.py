@@ -25,7 +25,7 @@ import threading
 import time
 from datetime import datetime
 
-from . import config, falas, memoria, notificar, percepcao, tela, voz
+from . import config, falas, memoria, notificar, percepcao, rotinas, tela, voz
 from .audio import transcricao
 from .audio.locutor import Porteiro
 from .audio.ouvido import Ouvido
@@ -62,11 +62,49 @@ class Orion:
         # O que ela ouve e ve sem ninguem ter chamado. Entra como CONTEXTO;
         # nada daqui executa coisa nenhuma -- ver orion/percepcao.py.
         self.percepcao = percepcao.Percepcao(ocupado=self._atendendo_agora)
+        # Coisas que ela faz sozinha, na hora certa. Diferente dos lembretes:
+        # aquilo e pontual e vive na memoria; isto e recorrente e fica em disco.
+        self.rotinas = rotinas.Rotinas(ao_disparar=self._rotina_disparou,
+                                       esta_presente=self._tem_alguem_aqui)
         self.ultima_fala = ""      # para o "repete"
         self._ultimo_uso = time.time()
         self.ultimo_pedido = ""
         self._atendendo = threading.Lock()
         self._vivo = threading.Event()
+
+    def _tem_alguem_aqui(self) -> bool | None:
+        """Para as rotinas: vale a pena falar agora? None = nao sei."""
+        if not self.percepcao.visao.ligada:
+            return None
+        return self.percepcao.visao.presente
+
+    def _rotina_disparou(self, rotina) -> None:  # noqa: ANN001
+        """Chegou a hora de uma rotina. Executa e conta o resultado.
+
+        Um lembrete puro ("me lembra de levantar") e so falado -- mandar isso
+        para o cerebro gastaria dinheiro para ele repetir a frase de volta, e
+        pior: passando pelo caminho normal, "me lembra de X" seria entendido
+        como um pedido para CRIAR um lembrete, e a rotina viraria uma fabrica
+        de lembretes.
+        """
+        while self._atendendo.locked():
+            time.sleep(0.5)
+
+        so_lembrete = re.match(
+            r"^(me\s+)?(lembra|lembre|avisa|avise)\s+(me\s+)?(de\s+|que\s+)?"
+            r"(?P<alvo>.+)$", reflexos.normalizar(rotina.pedido))
+        if so_lembrete:
+            alvo = so_lembrete.group("alvo").strip()
+            notificar.avisar(alvo, titulo=f"{config.NOME}")
+            self.ui.auto_mostrar()
+            self.falar(falas.frase("lembrete_disparou", alvo=alvo))
+            self._anotar(rotina.pedido, alvo, "rotina")
+            self.ui.auto_esconder()
+            return
+
+        self.ui.auto_mostrar()
+        self._tarefa_longa(rotina.pedido)
+        self.ui.auto_esconder()
 
     def abrir_painel(self) -> bool:
         """Abre a janela do painel. Nao mexe em nada do que ja roda.
@@ -304,6 +342,61 @@ class Orion:
             return True
         return False
 
+    # -------------------------------------------------------------- rotinas
+    def _tentar_rotina(self, texto: str) -> bool:
+        """Criar, listar e cancelar rotinas pela voz.
+
+        Vem ANTES dos lembretes de proposito: "a cada duas horas me lembra de
+        levantar" tem "me lembra" dentro, e o interpretador de lembrete
+        pegaria a frase primeiro, transformando uma rotina recorrente num
+        aviso unico que nunca mais volta.
+        """
+        chave = reflexos.normalizar(texto)
+
+        if re.search(r"\b(quais|que|quantas|minhas|listar?|tem alguma)\b.*"
+                     r"\brotinas?\b", chave):
+            lista = [r for r in self.rotinas.listar() if r.ligada]
+            if not lista:
+                self.falar("Voce nao tem nenhuma rotina marcada.")
+            elif len(lista) == 1:
+                r = lista[0]
+                self.falar(f"Uma so: {r.nome}, {r.descrever()}.")
+            else:
+                partes = [f"{r.nome}, {r.descrever()}" for r in lista[:3]]
+                resto = "" if len(lista) <= 3 else f", e mais {len(lista) - 3}"
+                self.falar(f"Voce tem {len(lista)}: " + "; ".join(partes) + resto + ".")
+            return True
+
+        # "cancela todas as rotinas" -- a frase acaba em "rotinas", sem alvo
+        # nenhum depois. Precisa de padrão próprio: o de baixo exige um alvo,
+        # e por isso engolia esta frase em silêncio.
+        if re.search(r"\b(cancela|apaga|remove|tira|para)\w*\s+"
+                     r"(todas\s+as\s+|todas\s+|as\s+|minhas\s+)?rotinas?\s*$", chave):
+            quantas = len(self.rotinas.listar())
+            self.rotinas.lista = []
+            self.rotinas.salvar()
+            self.falar("Voce nao tinha nenhuma rotina." if not quantas
+                       else "Cancelei a rotina." if quantas == 1
+                       else f"Cancelei as {quantas} rotinas.")
+            return True
+
+        m = re.search(r"\b(cancela|apaga|remove|tira|para)\w*\s+"
+                      r"(a\s+|as\s+)?rotinas?\s+(d[eoa]s?\s+)?(?P<alvo>.+)$", chave)
+        if m:
+            alvo = m.group("alvo").strip()
+            saiu = self.rotinas.remover(alvo)
+            self.falar(f"Cancelei {saiu} rotina{'s' if saiu != 1 else ''}."
+                       if saiu else "Nao achei rotina com esse nome.")
+            return True
+
+        nova = rotinas.interpretar(texto)
+        if nova is not None:
+            self.rotinas.somar(nova)
+            self.falar(f"Combinado: {nova.descrever()}, {nova.nome}.")
+            self._anotar(texto, nova.descrever(), "rotina-criada")
+            return True
+        return False
+
     # ------------------------------------------------------------- lembretes
     def _lembrete_disparou(self, item: Lembrete) -> None:
         """Chamado pelo timer, na hora marcada."""
@@ -380,9 +473,13 @@ class Orion:
             return True
 
         chave_painel = reflexos.normalizar(texto)
-        if re.search(r"(abr[ei]|mostra|ver).*painel", chave_painel):
+        if re.search(r"\b(abr[ei]|mostra|ver)\b.*\bpainel\b", chave_painel):
             self.falar("Abrindo o painel." if self.abrir_painel()
                        else "Nao consegui abrir o painel.")
+            return True
+
+        # rotinas antes de lembretes: ver o porque em _tentar_rotina
+        if self._tentar_rotina(texto):
             return True
 
         if self._tentar_lembrete(texto):
@@ -807,6 +904,7 @@ class Orion:
         # segundos, e nada disso pode atrasar o momento em que chamar funciona.
         threading.Thread(target=self.percepcao.comecar, name="percepcao",
                          daemon=True).start()
+        self.rotinas.comecar()
 
         self.falar(falas.frase("online", alvo=config.NOME))
         while self._vivo.is_set():
@@ -816,6 +914,7 @@ class Orion:
         log.info("encerrando")
         self._vivo.clear()
         voz.calar()
+        self.rotinas.parar()
         self.percepcao.parar()    # solta a camera; a luz apaga
         self.ouvido.fechar()
         self.cerebro.esquecer()   # derruba o processo do Claude junto

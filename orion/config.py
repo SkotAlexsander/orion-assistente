@@ -148,6 +148,12 @@ VAD_LIGADO = _env_bool("ORION_VAD_LIGADO", True)
 # impede o estado de piscar no meio de uma palavra.
 VAD_ENTRAR = _env_float("ORION_VAD_ENTRAR", 0.5)
 VAD_SAIR = _env_float("ORION_VAD_SAIR", 0.3)
+# Quanto de fala CONTINUA e preciso para abrir uma gravacao. Um lampejo nao
+# serve: o VAD acerta o formato do som, mas um estalo ou um trecho de ruido de
+# banda larga ainda pinta como fala por uma ou duas janelas de 32 ms -- num
+# teste, ruido branco a RMS 0,15 rendeu 1,4 s de gravacao. Exigir um pedaco
+# continuo nao custa nada, porque a sobra guardada devolve o comeco inteiro.
+VAD_MINIMO_FALA = _env_float("ORION_VAD_MINIMO_FALA", 0.3)
 
 # ------------------------------------------------------------- quem e voce
 # So obedece a voz cadastrada. Precisa do perfil: python -m orion --cadastrar-voz

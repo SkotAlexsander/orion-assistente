@@ -76,6 +76,8 @@ Ou, para ver os logs enquanto ele trabalha:
 | Testar lembretes e conversa | `python teste_dialogo.py` |
 | **Testar a escuta** (VAD, corte, ruído) | `python teste_escuta.py` |
 | **Abrir o painel** | bandeja → Painel, ou *"abre o painel"* |
+| Testar as rotinas | `python teste_rotinas.py` |
+| **Caçar escape comido** | `python teste_fontes.py` |
 | **Testar o wake word ao vivo** | `python treinar_wake/testar.py` |
 
 **Como chamar:** diga o nome dela, aperte **Ctrl+Alt+J**, ou clique na esfera.
@@ -456,6 +458,47 @@ O que **não** dá: manter dois cérebros quentes ao mesmo tempo. Cada processo 
 Claude ocupa 200–420 MB, e esta máquina tem 15,4 GB com 2,8 GB livres. Então o
 que se entrega é a escolha, visível — não um roteador automático que eu não
 teria como sustentar em memória.
+
+---
+
+## Rotinas — o que ela faz sozinha
+
+Os lembretes que já existiam são **pontuais** e vivem na memória do processo:
+*"me avisa em dez minutos"*. Fecha o programa, some tudo. Isso resolve um tipo
+de pedido e não resolve o outro — *"todo dia de manhã me diz o que mudou no
+projeto"* não é um lembrete, é uma rotina.
+
+```
+todo dia às 8 da manhã me diga o resumo das notícias
+toda segunda às 9 me diga o que ficou pendente da semana passada
+a cada 2 horas me lembra de levantar da cadeira
+
+quais são as minhas rotinas   ·   cancela a rotina do backup
+```
+
+Três decisões que estão lá desde a primeira linha:
+
+- **Espera você aparecer.** Uma rotina que fala para uma sala vazia é pior que
+  inútil: gasta dinheiro, some, e você nunca soube que existiu. Ela segura até
+  a câmera te ver, e só desiste depois de três horas — o resumo da manhã às
+  seis da tarde não serve para nada. Sem câmera ligada, *"não sei"* conta como
+  presente: é melhor falar à toa do que emudecer por engano.
+- **Uma vez por dia, não uma por minuto.** O relógio é conferido a cada meio
+  minuto; sem marcar o que já rodou, a rotina das 8:00 dispararia dezenas de
+  vezes seguidas.
+- **A janela é de uma hora.** O computador pode estar desligado às 8:00 em
+  ponto. Ligando às 8:20, a rotina da manhã ainda faz sentido; às 9:30, não.
+
+Um lembrete puro (*"me lembra de levantar"*) é só falado — mandar isso ao
+cérebro pagaria para ele repetir a frase de volta. Pior: passando pelo caminho
+normal, *"me lembra de X"* seria entendido como pedido para **criar** um
+lembrete, e a rotina viraria uma fábrica de lembretes.
+
+> **Um bug de doze horas.** *"Todo dia às 7 da tarde"* virava **07:00**. No
+> relógio a tarde acaba às 18h, mas ninguém marca nada dizendo "às dezenove" —
+> diz "sete da tarde", e quer dizer 19h. Cortar a faixa em seis fazia a rotina
+> da noite disparar de manhã, calada. Está em [teste_rotinas.py](teste_rotinas.py),
+> junto com o disparo único, a janela de uma hora e a espera por presença.
 
 ---
 

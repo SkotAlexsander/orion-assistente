@@ -79,6 +79,26 @@
   .modelo .preco{color:var(--tenue); font-size:11px}
   .modelo.ativo .preco{color:var(--falando)}
 
+  /* ------------------------------------------------------------ rotinas */
+  .rotina{
+    display:flex; align-items:center; gap:10px; background:var(--carta);
+    border:1px solid var(--borda); border-radius:8px; padding:9px 11px;
+    margin-bottom:7px;
+  }
+  .rotina .bola{width:8px;height:8px;border-radius:50%;background:#33405e;flex:none;
+                cursor:pointer}
+  .rotina.on .bola{background:var(--ouro); box-shadow:0 0 8px var(--ouro)}
+  .rotina .corpo{flex:1; min-width:0}
+  .rotina .nome{font-weight:600}
+  .rotina .quando{color:var(--ouro); font-size:11.5px}
+  .rotina.off .quando{color:var(--tenue)}
+  .rotina .detalhe{color:var(--tenue); font-size:11px}
+  .rotina .lixo{
+    background:none; border:0; color:var(--tenue); cursor:pointer;
+    font:inherit; font-size:15px; padding:0 4px; line-height:1;
+  }
+  .rotina .lixo:hover{color:var(--erro)}
+
   /* ---------------------------------------------------------- historico */
   .linha{
     display:grid; grid-template-columns:42px 62px 1fr; gap:9px;
@@ -169,6 +189,9 @@
     <h2>O cérebro — qual modelo responde</h2>
     <div class="modelos" id="modelos"></div>
     <div class="sub" style="margin-top:8px" id="notaModelo"></div>
+
+    <h2>Rotinas — o que ela faz sozinha</h2>
+    <div id="rotinas"></div>
 
     <h2>O que passou por aqui</h2>
     <div id="historico"></div>
@@ -298,6 +321,22 @@ function pintar(d){
         </div>`).join("")
     : `<div class="vazio">${d.escuta.ligada ? "nada dito por perto ainda" : ""}</div>`;
 
+  // ------------------------------------------------------------- rotinas
+  el("rotinas").innerHTML = d.rotinas.length
+    ? d.rotinas.map(r => `
+        <div class="rotina ${r.ligada ? "on" : "off"}">
+          <span class="bola" data-rotina="${esc(r.nome)}" title="ligar/desligar"></span>
+          <span class="corpo">
+            <span class="nome">${esc(r.nome)}</span>
+            <span class="quando"> · ${esc(r.quando)}</span>
+            <div class="detalhe">${esc(r.pedido)}</div>
+            <div class="detalhe">rodou ${r.vezes}× · última: ${esc(r.ultima)}${
+              r.so_comigo ? " · espera você aparecer" : ""}</div>
+          </span>
+          <button class="lixo" data-apagar="${esc(r.nome)}" title="apagar">×</button>
+        </div>`).join("")
+    : `<div class="vazio">nenhuma. Diga: "todo dia às 8 me dê o resumo das notícias"</div>`;
+
   // ----------------------------------------------------------- historico
   el("historico").innerHTML = d.historico.length
     ? d.historico.map(h => `
@@ -316,6 +355,10 @@ document.addEventListener("click", async ev => {
   if (m && api()){ await api().trocar_modelo(m.dataset.modelo); return atualizar(); }
   const c = ev.target.closest("[data-chave]");
   if (c && api()){ await api().alternar(c.dataset.chave); return atualizar(); }
+  const r = ev.target.closest("[data-rotina]");
+  if (r && api()){ await api().alternar_rotina(r.dataset.rotina); return atualizar(); }
+  const x = ev.target.closest("[data-apagar]");
+  if (x && api()){ await api().apagar_rotina(x.dataset.apagar); return atualizar(); }
 });
 
 async function enviar(){

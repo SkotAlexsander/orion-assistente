@@ -125,6 +125,14 @@ class PontePainel:
                 "rosto_cadastrado": p.visao._media is not None,
             },
             "rotas": self._rotas(),
+            "rotinas": [
+                {"nome": r.nome, "quando": r.descrever(), "pedido": r.pedido,
+                 "ligada": r.ligada, "vezes": r.vezes,
+                 "ultima": (r.ultima[11:16] + " de " + r.ultima[8:10] + "/"
+                            + r.ultima[5:7]) if r.ultima else "nunca",
+                 "so_comigo": r.so_comigo_aqui}
+                for r in o.rotinas.listar()
+            ],
             "historico": self._historico(),
         }
 
@@ -143,6 +151,11 @@ class PontePainel:
             {"nome": "Lembretes", "modo": "agendado", "ligado": True,
              "custo": "gratis",
              "descricao": "avisa na hora marcada, mesmo se ninguem chamar"},
+            {"nome": "Rotinas", "modo": "agendado",
+             "ligado": bool(o.rotinas.listar()),
+             "custo": f"{len(o.rotinas.listar())} marcada(s)",
+             "descricao": "o que ela faz sozinha todo dia, e que espera voce "
+                          "aparecer antes de falar"},
             {"nome": "Tela", "modo": "sob demanda", "ligado": config.VER_TELA,
              "custo": "~US$ 0,14 por olhada",
              "descricao": "captura no instante da pergunta e le o que esta ali"},
@@ -222,6 +235,26 @@ class PontePainel:
                 config.ESCUTA_REGISTRAR = not config.ESCUTA_REGISTRAR
                 return {"ok": True, "ligado": config.ESCUTA_REGISTRAR}
             return {"ok": False, "erro": f"nao sei alternar {chave!r}"}
+        except Exception as erro:  # noqa: BLE001
+            return {"ok": False, "erro": str(erro)[:200]}
+
+    def alternar_rotina(self, nome: str) -> dict:
+        """Liga e desliga uma rotina sem apagar. Util para pausar a da manha
+        numa semana de ferias sem ter de recriar depois."""
+        try:
+            for r in self._orion.rotinas.lista:
+                if r.nome == nome:
+                    r.ligada = not r.ligada
+                    self._orion.rotinas.salvar()
+                    return {"ok": True, "ligada": r.ligada}
+            return {"ok": False, "erro": "nao achei essa rotina"}
+        except Exception as erro:  # noqa: BLE001
+            return {"ok": False, "erro": str(erro)[:200]}
+
+    def apagar_rotina(self, nome: str) -> dict:
+        try:
+            saiu = self._orion.rotinas.remover(nome)
+            return {"ok": True, "removidas": saiu}
         except Exception as erro:  # noqa: BLE001
             return {"ok": False, "erro": str(erro)[:200]}
 

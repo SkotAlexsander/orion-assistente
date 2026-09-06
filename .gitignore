@@ -9,6 +9,10 @@ logs/
 workspace/
 assets/memoria.md
 
+# As suas rotinas dizem o que voce faz e a que horas. Ficam de fora pelo mesmo
+# motivo que a memoria: sao suas, nao do projeto.
+assets/rotinas.json
+
 # O manual da sua maquina descreve os seus discos e as suas pastas. Ha um
 # modelo versionado ao lado: a-minha-maquina.exemplo.md
 assets/manuais/a-minha-maquina.md

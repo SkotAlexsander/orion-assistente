@@ -317,12 +317,19 @@ class Ouvido:
         por_bloco = config.BLOCO_AUDIO / config.TAXA_AMOSTRAGEM
         calado = 0.0
         gravado = 0.0
+        voz_seguida = 0.0
 
         # Sobra guardada ANTES do inicio da fala. Sem ela o primeiro fonema se
         # perde: quando o detector percebe que voce comecou, voce ja falou uns
         # 100 ms -- e "abre" transcrito sem o "a" vira outra palavra.
+        #
+        # Ela precisa caber os 0,4 s de sobra MAIS o pedaco de fala exigido
+        # para abrir a gravacao. Se coubesse so a sobra, o proprio trecho que
+        # comprova que voce falou empurraria o comeco para fora da janela --
+        # exatamente o que ela existe para nao deixar acontecer.
+        sobra = 0.4 + config.VAD_MINIMO_FALA
         antes = collections.deque(
-            maxlen=max(1, int(0.4 * config.TAXA_AMOSTRAGEM / config.BLOCO_AUDIO)))
+            maxlen=max(1, int(sobra * config.TAXA_AMOSTRAGEM / config.BLOCO_AUDIO)))
 
         pedacos: list[np.ndarray] = []
         falou = False
@@ -353,15 +360,23 @@ class Ouvido:
                 break
 
             if not falou:
+                # Um lampejo de voz nao abre gravacao. O VAD acerta o formato
+                # do som, mas um estalo ou um trecho de ruido de banda larga
+                # ainda pinta como fala por uma ou duas janelas de 32 ms --
+                # visto num teste, ruido branco a RMS 0,15 rendeu 1,4 s de
+                # gravacao. Exigir um pedaco continuo de fala custa nada: a
+                # sobra de 0,4 s guardada em `antes` devolve o comeco inteiro.
                 if tem_voz:
+                    voz_seguida += por_bloco
+                else:
+                    voz_seguida = 0.0
+                antes.append(bloco)
+                if voz_seguida >= config.VAD_MINIMO_FALA:
                     falou = True
                     pedacos.extend(antes)
-                    pedacos.append(bloco)
-                else:
-                    antes.append(bloco)
-                    if agora > limite_inicio:
-                        log.info("ninguem falou nada")
-                        return None
+                elif agora > limite_inicio:
+                    log.info("ninguem falou nada")
+                    return None
                 continue
 
             pedacos.append(bloco)
