@@ -108,6 +108,9 @@ class PontePainel:
                     for k, v in PRECOS.items() if k != "opus"
                 ],
             },
+            "so_pelo_atalho": config.SO_PELO_ATALHO,
+            "atalho": config.ATALHO,
+            "microfone_aberto": o.ouvido._stream is not None,
             "wake": {
                 "ligado": config.WAKE_LIGADO,
                 "palavra": getattr(o.vigia, "palavra", config.WAKE_MODELO),

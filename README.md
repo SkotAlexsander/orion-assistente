@@ -461,6 +461,45 @@ teria como sustentar em memória.
 
 ---
 
+## Só quando eu chamar
+
+Uma chave desliga **tudo que escuta ou olha por conta própria** — palavra de
+despertar, escuta de ambiente e câmera. Ela passa a atender só pelo atalho de
+teclado (ou pelo clique na esfera).
+
+```
+ORION_SO_PELO_ATALHO=true
+```
+
+O que faz isso ser de verdade e não teatro: **o microfone nem fica aberto.**
+Desligar só o detector deixaria o dispositivo em uso, com a luz do headset
+acesa e o áudio entrando numa fila que ninguém lê — *"escutando e ignorando"*,
+que não é o que alguém quer dizer quando pede para ela não escutar. Aqui o
+microfone é aberto quando você aperta a tecla e fechado quando a conversa
+acaba.
+
+Verificado pelo registro do próprio Windows, que anota quem usa o microfone:
+
+```
+Ctrl+Alt+J   →  microfone aberto  12:38:53
+conversa                          ...
+fim          →  microfone fechado 12:39:23
+```
+
+O preço: a primeira meia palavra depois do atalho pode se perder, porque abrir
+o dispositivo leva uns 300 ms. Fale depois de ver a esfera acender.
+
+> **Despedir-se não é desligar.** Isto derrubou o assistente duas vezes num
+> mesmo dia antes de eu ver a causa. Um único padrão juntava `tchau` com
+> `desliga`, e as duas coisas fechavam o **programa** — então dizer tchau
+> matava o atalho de teclado junto, e neste modo é o assistente inteiro
+> desaparecendo por causa de uma despedida educada. Pior: o padrão aceitava
+> `desliga` solto, que é como começa `desliga o som`. Agora despedida acaba a
+> conversa, fechar o programa exige dizer com todas as letras (*"desliga
+> você"*, *"encerra o programa"*), e `desliga o som` muta.
+
+---
+
 ## Rotinas — o que ela faz sozinha
 
 Os lembretes que já existiam são **pontuais** e vivem na memória do processo:

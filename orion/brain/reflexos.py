@@ -25,7 +25,14 @@ log = logging.getLogger("orion.reflexos")
 @dataclass
 class Resposta:
     fala: str
+    # Fecha o PROGRAMA. Reservado para quem pede isso com todas as letras.
     encerrar: bool = False
+    # Fecha so a CONVERSA: ela para de escutar e volta a esperar ser chamada.
+    # A separacao entre os dois nao e detalhe. Enquanto "tchau" fechava o
+    # programa, dizer tchau matava o atalho de teclado junto -- e no modo em
+    # que ela so atende pela tecla, isso e o assistente inteiro desaparecendo
+    # por causa de uma despedida educada.
+    fim_de_conversa: bool = False
     calar: bool = False
 
 
@@ -179,7 +186,13 @@ def _bloquear(m: re.Match, orig: str) -> Resposta:  # noqa: ARG001
 
 
 def _tchau(m: re.Match, orig: str) -> Resposta:  # noqa: ARG001
-    return Resposta(falas.frase("tchau", alvo=config.DONO), encerrar=True)
+    """Despedida: acaba a conversa, e ela continua de pe esperando ser chamada."""
+    return Resposta(falas.frase("tchau", alvo=config.DONO), fim_de_conversa=True)
+
+
+def _desligar(m: re.Match, orig: str) -> Resposta:  # noqa: ARG001
+    """Fechar o programa de verdade. So com pedido explicito."""
+    return Resposta("Ate mais. Estou saindo.", encerrar=True)
 
 
 def _oi(m: re.Match, orig: str) -> Resposta:  # noqa: ARG001
@@ -246,6 +259,16 @@ def _saudacao(m: re.Match, orig: str) -> Resposta:  # noqa: ARG001
 REGRAS: list[tuple[re.Pattern, Callable[[re.Match, str], Resposta | None]]] = [
     (re.compile(r"^(para|pare|parar|chega|silencio|cala a boca|quieto|cancela\w*)$"), _parar),
 
+    # FECHAR O PROGRAMA fica no topo e exige dizer com todas as letras.
+    # Precisa vir antes de _fechar, senao "encerra o programa" e entendido
+    # como "feche a janela chamada 'programa'". E o complemento e obrigatorio
+    # de proposito: um padrao que aceitasse "desliga" solto pegaria o comeco
+    # de "desliga o som" -- que foi exatamente o que aconteceu aqui, e dizer
+    # tchau derrubava o assistente inteiro.
+    (re.compile(r"^(pode\s+)?(se\s+)?(desliga|desligue|encerra|encerre|fecha|"
+                r"feche|sai|saia)\w*\s+(voce|o programa|o assistente|de vez|"
+                r"por hoje)\b"), _desligar),
+
     (re.compile(r"\bque horas\b|\bhoras sao\b|\bme (diz|da) as horas\b"), _horas),
     (re.compile(r"\bque dia (e|foi)\b|\bdata de hoje\b|\bhoje e que dia\b"), _dia),
 
@@ -267,7 +290,10 @@ REGRAS: list[tuple[re.Pattern, Callable[[re.Match, str], Resposta | None]]] = [
     (re.compile(r"\b(sai|sair|desliga|encerra|cai fora)\w*\s+(da|de|a)\s+"
                 r"(call|chamada|ligacao|voz)\b"), _sair_call),
 
-    (re.compile(r"\b(?P<des>des)?(muta|mudo|silencia)\w*\b|\bsem som\b|\btira o som\b"), _mudo),
+    # "desliga o som" entra aqui. Antes caia na regra de despedida, que
+    # comecava com "desliga" solto -- e pedir silencio fechava o programa.
+    (re.compile(r"\b(?P<des>des)?(muta|mudo|silencia)\w*\b|\bsem som\b|"
+                r"\btira o som\b|\bdesliga\w*\s+(o\s+)?(som|audio)\b"), _mudo),
 
     # Midia vem antes das buscas: "toca de novo" cairia no _tocar e viraria
     # uma pesquisa por "de novo" no YouTube.
@@ -296,7 +322,8 @@ REGRAS: list[tuple[re.Pattern, Callable[[re.Match, str], Resposta | None]]] = [
     (re.compile(r"\bbloqueia\w*\s+(a\s+)?tela\b|\btranca\w*\s+(o\s+)?(pc|computador)\b"),
      _bloquear),
 
-    (re.compile(r"^(tchau|ate mais|ate logo|desliga|encerra|sai|fecha voce)\b"), _tchau),
+    (re.compile(r"^(tchau|ate mais|ate logo|ate depois|falou|"
+                r"era so isso|so isso|pode ir|nada mais)\b"), _tchau),
     (re.compile(r"^(bom dia|boa tarde|boa noite|boa madrugada)\b"), _saudacao),
     (re.compile(rf"^(oi|ola|opa|e ai|fala|hey|"
                 rf"{re.escape(NOME_SIMPLES)})$"), _oi),

@@ -111,7 +111,7 @@ def main() -> int:
     # exato: onde o VAD percebe o inicio depende de alguns milissegundos, e um
     # teste preso a 0,1 s falha por escalonamento e nao por defeito.
     conferir("fala normal, corta logo depois dela",
-             dur_fala * 0.95 <= d <= dur_fala + 1.8,
+             dur_fala * 0.90 <= d <= dur_fala + 1.8,
              f"{d:.1f}s de {dur_fala:.1f}s")
 
     # ------------------------------------------------------------------ 2

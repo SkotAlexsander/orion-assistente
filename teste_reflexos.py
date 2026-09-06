@@ -95,4 +95,38 @@ for frase, esperado in CASOS:
     print(f"  {'ok  ' if ok else 'ERRO'}  {frase:<52} {obtido}")
 
 print(f"\n{len(CASOS) - erros}/{len(CASOS)} passaram\n")
+
+# ------------------------------------------- despedir-se nao e desligar
+# Isto derrubou o assistente duas vezes num mesmo dia. Um unico padrao juntava
+# "tchau" com "desliga", e as duas coisas fechavam o PROGRAMA. Dizer tchau
+# matava o atalho de teclado junto -- e no modo em que ela so atende pela
+# tecla, uma despedida educada fazia o assistente inteiro desaparecer. Pior:
+# o padrao aceitava "desliga" solto, que e o comeco de "desliga o som".
+print("--- despedida acaba a conversa; so pedido explicito fecha o programa ---")
+DESPEDIDAS = ["tchau", "ate mais", "falou", "era so isso", "pode ir"]
+DESLIGAR = ["desliga voce", "pode desligar voce", "encerra o programa",
+            "fecha o assistente", "sai de vez", "desligue voce"]
+NEM_UM_NEM_OUTRO = ["desliga o som", "desliga o audio", "abaixa o volume",
+                    "fecha o discord", "valeu", "obrigado"]
+
+for frase in DESPEDIDAS:
+    r = reflexos.tentar(frase)
+    ok = r is not None and r.fim_de_conversa and not r.encerrar
+    erros += not ok
+    print(f"  {'ok  ' if ok else 'ERRO'}  {frase:<28} acaba a conversa")
+
+for frase in DESLIGAR:
+    r = reflexos.tentar(frase)
+    ok = r is not None and r.encerrar
+    erros += not ok
+    print(f"  {'ok  ' if ok else 'ERRO'}  {frase:<28} fecha o programa")
+
+for frase in NEM_UM_NEM_OUTRO:
+    feito.clear()
+    r = reflexos.tentar(frase)
+    ok = r is None or (not r.encerrar and not r.fim_de_conversa)
+    erros += not ok
+    print(f"  {'ok  ' if ok else 'ERRO'}  {frase:<28} segue viva  {','.join(feito)}")
+
+print(f"\n{'tudo passou' if not erros else str(erros) + ' erro(s)'}\n")
 raise SystemExit(1 if erros else 0)

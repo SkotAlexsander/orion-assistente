@@ -102,6 +102,22 @@ WAKE_LIGADO = _env_bool("ORION_WAKE_LIGADO", True)
 # Atalho global de teclado (sintaxe do pynput).
 ATALHO = _env("ORION_ATALHO", "<ctrl>+<alt>+j")
 
+# ------------------------------------------------------ so quando eu chamar
+# Uma chave so, que desliga TUDO que escuta ou olha por conta propria:
+# palavra de despertar, escuta de ambiente e camera. Ela passa a atender
+# unicamente pelo atalho de teclado (ou pelo clique na esfera).
+#
+# O que faz isto ser de verdade e nao teatro: com ele ligado o microfone nem
+# fica ABERTO. Desligar so o detector deixaria o dispositivo em uso, com a luz
+# do headset acesa e o audio entrando numa fila que ninguem le -- "escutando e
+# ignorando", que nao e o que alguem quer dizer quando pede para ela nao
+# escutar. Aqui o microfone e aberto quando voce aperta a tecla e fechado
+# quando a conversa acaba.
+#
+# O preco: a primeira meia palavra depois do atalho pode se perder, porque
+# abrir o dispositivo leva uns 300 ms. Fale depois de ver a esfera acender.
+SO_PELO_ATALHO = _env_bool("ORION_SO_PELO_ATALHO", False)
+
 # --------------------------------------------------------------- transcricao
 # tiny / base / small / medium / large-v3
 # "small" e o ponto doce em CPU: entende PT-BR bem e responde em ~1-2 s.
@@ -329,6 +345,20 @@ JANELA_SEMPRE_NO_TOPO = _env_bool("ORION_JANELA_TOPO", True)
 JANELA_AUTO = _env_bool("ORION_JANELA_AUTO", True)
 # Comeca escondido (o modo de quem sobe junto com o Windows).
 JANELA_INICIAR_ESCONDIDA = _env_bool("ORION_JANELA_INICIAR_ESCONDIDA", False)
+
+# ------------------------------------------------ o que SO_PELO_ATALHO desliga
+# Aplicado aqui, depois de todo mundo existir, para nao depender da ordem das
+# linhas acima. Sobrescreve mesmo o que estiver no .env: quem pediu para ela
+# nao escutar nao quer descobrir que uma linha esquecida manteve a camera viva.
+if SO_PELO_ATALHO:
+    WAKE_LIGADO = False
+    ESCUTA_SEMPRE = False
+    VISAO_SEMPRE = False
+
+# O microfone so e aberto quando preciso. Vale quando nada mais o consome de
+# forma continua -- sem detector de nome e sem escuta de ambiente, um stream
+# aberto o dia inteiro nao serve para nada e ainda segura o dispositivo.
+MICROFONE_SOB_DEMANDA = not WAKE_LIGADO and not ESCUTA_SEMPRE
 
 # ------------------------------------------------------------------- arquivos
 PASTA_LOGS = RAIZ / "logs"

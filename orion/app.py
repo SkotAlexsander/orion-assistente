@@ -180,6 +180,18 @@ class Orion:
             voz.calar()  # se ele estava falando, para e escuta
             self.ui.auto_mostrar()
 
+            # No modo "so pelo atalho" o microfone fica FECHADO ate aqui. E o
+            # que separa "ela nao esta escutando" de "ela escuta e ignora": o
+            # dispositivo nem esta em uso enquanto voce nao chama.
+            if config.MICROFONE_SOB_DEMANDA:
+                try:
+                    self.ouvido.abrir()
+                    time.sleep(0.25)   # o dispositivo precisa de um respiro
+                except Exception:  # noqa: BLE001
+                    log.exception("nao consegui abrir o microfone")
+                    self.falar("Nao consegui abrir o microfone.")
+                    return
+
             if config.EXIGIR_ROSTO and self.presenca.ativo:
                 # o cache evita religar a camera a cada frase da conversa
                 visto, nota = self.presenca.voce_esta_ai(cache=config.ROSTO_CACHE)
@@ -242,6 +254,11 @@ class Orion:
         finally:
             if self.vigia:
                 self.vigia.reiniciar()
+            # Acabou a conversa: solta o microfone. A luz do headset apaga e
+            # o dispositivo volta a ficar livre para outro programa.
+            if config.MICROFONE_SOB_DEMANDA:
+                self.ouvido.fechar()
+                log.info("microfone fechado")
             self._atendendo.release()
 
     # ---------------------------------------------------------- confirmacao
@@ -497,8 +514,10 @@ class Orion:
                 self.falar(reflexo.fala)
             self._anotar(texto, reflexo.fala, "reflexo")
             if reflexo.encerrar:
-                self.encerrar()
+                self.encerrar()          # fecha o programa
                 return False
+            if reflexo.fim_de_conversa:
+                return False             # so acaba a conversa; ela continua viva
             return True
 
         # Perguntas sobre "isso" e "esse erro" so tem resposta se ele puder
@@ -763,6 +782,13 @@ class Orion:
            so depois voce plugou o headset. Sem isto ele passaria o dia inteiro
            no microfone errado.
         """
+        if config.MICROFONE_SOB_DEMANDA:
+            # Nao ha stream para vigiar: o microfone so existe durante uma
+            # conversa. Vigiar aqui abriria o dispositivo de tempos em tempos
+            # -- ou seja, desfaria justamente o que o modo promete.
+            log.info("supervisao do microfone dispensada (so pelo atalho)")
+            return
+
         while self._vivo.is_set():
             time.sleep(config.MICROFONE_CHECAGEM)
             if not self._vivo.is_set():
@@ -882,7 +908,11 @@ class Orion:
         self._vivo.set()
         voz.definir_medidor(self.ui.nivel)
         voz.iniciar()
-        self.ouvido.abrir()
+        if not config.MICROFONE_SOB_DEMANDA:
+            self.ouvido.abrir()
+        else:
+            log.info("modo so pelo atalho: microfone fechado ate voce chamar "
+                     "com %s", config.ATALHO)
         self._atalho()
         self._bandeja()
 

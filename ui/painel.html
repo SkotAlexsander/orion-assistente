@@ -253,7 +253,9 @@ function pintar(d){
       if (q && q.orion) q.orion.estado(est);
     } catch(e){}
   }
-  el("resumoVisao").textContent = d.visao.ligada ? d.visao.resumo : "";
+  el("resumoVisao").textContent = d.so_pelo_atalho
+    ? `só pelo teclado — ${d.atalho.replace(/[<>]/g, "").replace(/\+/g, "+")}`
+    : (d.visao.ligada ? d.visao.resumo : "");
 
   // -------------------------------------------------------------- rotas
   el("rotas").innerHTML = d.rotas.map(r => `
@@ -284,7 +286,10 @@ function pintar(d){
     ["cérebro", c.vivo ? "quente" : "dormindo", c.vivo],
     ["modelo", c.modelo || "padrão da conta", null],
     ["última pergunta", "US$ " + c.ultimo_custo.toFixed(4), null],
-    ["atende por", d.wake.ligado ? `"${d.wake.palavra}"` : "só Ctrl+Alt+J", d.wake.ligado],
+    ["atende por", d.so_pelo_atalho ? "só o teclado" :
+      (d.wake.ligado ? `"${d.wake.palavra}"` : "só o teclado"), !d.so_pelo_atalho],
+    ["microfone", d.microfone_aberto ? "ABERTO agora" :
+      (d.so_pelo_atalho ? "fechado até você chamar" : "aberto"), d.microfone_aberto],
     ["limiar do nome", d.wake.limiar + " (direto acima de " + d.wake.direta + ")", null],
     ["voz", d.voz.voz.replace("pt-BR-","").replace("Neural","") + " " + d.voz.velocidade, null],
     ["só a sua voz", d.biometria.so_minha_voz ? "sim" : "não", d.biometria.so_minha_voz],
@@ -312,7 +317,11 @@ function pintar(d){
   el("avisoEscuta").innerHTML = d.escuta.ligada
     ? `<div class="aviso">Isto é <b>contexto, nunca comando</b>: nada aqui
        executa nada. E pega quem mais falar por perto — a TV inclusive.</div>`
-    : "";
+    : (d.so_pelo_atalho
+       ? `<div class="aviso">Modo <b>só pelo teclado</b>. Ela não escuta nem
+          olha nada por conta própria, e o microfone fica <b>fechado</b> — não
+          é "escuta e ignora", o dispositivo nem está em uso.</div>`
+       : "");
   el("trechos").innerHTML = d.escuta.trechos.length
     ? d.escuta.trechos.slice().reverse().map(t => `
         <div class="trecho">
