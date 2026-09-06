@@ -1,0 +1,7 @@
+Modelos de wake word proprios (.onnx do openWakeWord).
+
+Coloque aqui um modelo treinado para "Orion" e aponte no .env:
+
+    ORION_WAKE_MODELO=orion
+
+O nome do arquivo (sem extensao) e o que vai no .env.

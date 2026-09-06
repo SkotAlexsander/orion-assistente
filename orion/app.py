@@ -1,0 +1,679 @@
+"""O Orion: junta ouvido, cerebro, boca e esfera num programa so.
+
+Fluxo de um pedido:
+
+    chamado    ->  grava ate voce parar de falar  ->  Whisper transcreve
+               ->  e lembrete? reflexo? resolve na hora e fala
+               ->  senao, Claude Code executa  ->  fala o resultado
+                                               ->  e notifica, se demorou
+               ->  continua ouvindo alguns segundos: a conversa segue
+                   sem voce precisar chamar de novo
+
+Threads em jogo:
+    principal   o loop da janela (o pywebview exige a thread principal)
+    vigia       le o microfone o tempo todo esperando o nome dele
+    atendente   um por pedido; e quem grava, transcreve e responde
+    voz         a fila de fala
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+import threading
+import time
+from datetime import datetime
+
+from . import config, falas, memoria, notificar, tela, voz
+from .audio import transcricao
+from .audio.locutor import Porteiro
+from .audio.ouvido import Ouvido
+from .camera import Presenca
+from .audio import wake as wake_fabrica
+from .brain import reflexos
+from .brain.claude import Cerebro
+from .skills import lembretes as interpretar
+from .skills.lembretes import Agenda, Lembrete
+from .interface import Interface, InterfaceMuda
+
+log = logging.getLogger("orion")
+
+# Se o Claude passar disso, o Orion avisa que vai demorar e devolve o
+# microfone para voce em vez de deixar voce esperando calado.
+PACIENCIA = 7.0
+# Quanto de silencio a gente aguenta antes de achar que o outro nao ouviu.
+# Passou disso, ele diz alguma coisa ("um segundo") enquanto o Claude trabalha.
+RESPIRO = 1.1
+
+_REPETIR = re.compile(r"^(repete|repetir|repita|de novo|como e que (foi|era)|"
+                      r"o que voce disse|nao ouvi)\b")
+
+
+class Orion:
+    def __init__(self, com_janela: bool = True) -> None:
+        self.ui = Interface() if com_janela else InterfaceMuda()
+        self.ouvido = Ouvido()
+        self.cerebro = Cerebro()
+        self.vigia = None
+        self.agenda = Agenda(self._lembrete_disparou)
+        self.porteiro = Porteiro()      # so a sua voz
+        self.presenca = Presenca()      # voce esta na frente do PC?
+        self.ultima_fala = ""      # para o "repete"
+        self._ultimo_uso = time.time()
+        self.ultimo_pedido = ""
+        self._atendendo = threading.Lock()
+        self._vivo = threading.Event()
+
+    # ------------------------------------------------------------------ fala
+    def falar(self, texto: str) -> None:
+        """Fala e espera terminar, com o microfone tapado e a esfera reagindo."""
+        if not texto:
+            return
+        self.ultima_fala = texto
+        self.ui.legenda(texto, "orion")
+        self.ui.estado("falando")
+        self.ouvido.surdo(True)
+        try:
+            voz.falar_e_esperar(texto)
+        finally:
+            self.ouvido.surdo(False)
+            self.ui.nivel(0.0)
+            self.ui.estado("repouso")
+            # O detector guarda estado entre as janelas de audio. Sem zerar
+            # aqui, o rabo da propria fala dele pode sobrar no buffer e ser
+            # lido como se alguem o tivesse chamado.
+            if self.vigia:
+                self.vigia.reiniciar()
+
+    # -------------------------------------------------------------- registro
+    def _anotar(self, pedido: str, resposta: str, tipo: str) -> None:
+        """Guarda a conversa em JSONL. Serve para depurar e para ver o que
+        voce pede de verdade -- e o que merece virar reflexo."""
+        try:
+            with config.HISTORICO.open("a", encoding="utf-8") as arq:
+                arq.write(json.dumps({
+                    "quando": datetime.now().isoformat(timespec="seconds"),
+                    "tipo": tipo,
+                    "pedido": pedido,
+                    "resposta": resposta,
+                }, ensure_ascii=False) + "\n")
+        except OSError:
+            log.debug("nao consegui gravar o historico")
+
+    # ------------------------------------------------------------ atendimento
+    def atender(self) -> None:
+        """A conversa inteira, nao so um turno.
+
+        Depois de responder ele continua ouvindo por CONVERSA_JANELA segundos.
+        Se voce emendar outra frase, ela e atendida sem precisar do nome de
+        novo -- e isso que separa "assistente de comando" de conversa. Se voce
+        ficar quieto, ele volta a dormir sozinho.
+        """
+        if not self._atendendo.acquire(blocking=False):
+            log.info("ja estou atendendo; ignorando o disparo")
+            return
+        try:
+            voz.calar()  # se ele estava falando, para e escuta
+            self.ui.auto_mostrar()
+
+            if config.EXIGIR_ROSTO and self.presenca.ativo:
+                # o cache evita religar a camera a cada frase da conversa
+                visto, nota = self.presenca.voce_esta_ai(cache=config.ROSTO_CACHE)
+                if not visto:
+                    log.info("recusado: nao vi voce na camera (%.2f)", nota)
+                    self.falar(falas.frase("nao_te_vejo", alvo=config.DONO))
+                    self.ui.auto_esconder()
+                    return
+            turno = 0
+            espera = None  # o primeiro turno usa a espera cheia do config
+            while self._vivo.is_set() and turno < config.CONVERSA_MAX_TURNOS:
+                turno += 1
+                self.ui.estado("ouvindo")
+                if turno == 1:
+                    self.ui.legenda("", "usuario")
+
+                # No PRIMEIRO turno aproveitamos o audio que ficou na fila
+                # desde o chamado: e onde esta o resto da frase quando o nome
+                # e o pedido saem juntos ("Taylor, abre o Discord"). Nos
+                # turnos seguintes nao -- ali a fila so teria a resposta que
+                # ele acabou de falar.
+                audio = self.ouvido.gravar_fala(ao_nivel=self.ui.nivel, espera=espera,
+                                                aproveitar_fila=(turno == 1))
+                self.ui.nivel(0.0)
+                if audio is None:
+                    break  # ninguem falou: fim da conversa
+
+                # Quem falou? Isto vem ANTES de transcrever: se nao e voce,
+                # nem vale gastar o Whisper -- e nem registrar o que foi dito.
+                seu, parecenca = self.porteiro.e_voce(audio)
+                if not seu:
+                    log.info("voz recusada (parecenca %.2f)", parecenca)
+                    if turno == 1:
+                        self.falar(falas.frase("nao_e_voce", alvo=config.DONO))
+                    break
+
+                self.ui.estado("pensando")
+                texto = transcricao.transcrever(audio)
+                if not texto or len(texto) < 2:
+                    # No primeiro turno vale avisar que nao entendeu; nos
+                    # seguintes o silencio e mais educado do que um "como?"
+                    # disparado por um ruido qualquer da sala.
+                    if turno == 1:
+                        self.falar(falas.frase("nada_ouvido"))
+                    break
+                self.ui.legenda(texto, "usuario")
+
+                if not self.responder(texto):
+                    break  # ele saiu de cena (tchau, ou tarefa em segundo plano)
+
+                if not config.CONVERSA_LIGADA:
+                    break
+                espera = config.CONVERSA_JANELA
+            self.ui.estado("repouso")
+            self.ui.auto_esconder()
+        except Exception:  # noqa: BLE001
+            log.exception("falhei no atendimento")
+            self.ui.estado("erro")
+            self.falar(falas.frase("erro"))
+        finally:
+            if self.vigia:
+                self.vigia.reiniciar()
+            self._atendendo.release()
+
+    # ---------------------------------------------------------- confirmacao
+    def _confirmar(self, pergunta: str) -> bool:
+        """Le o pedido de volta e espera um sim.
+
+        A janela de resposta e curta e o silencio conta como NAO: se voce nao
+        pediu aquilo -- porque foi um ruido, ou um video tocando na caixa de
+        som -- a coisa certa a acontecer e nada.
+        """
+        self.falar(pergunta)
+
+        if self.ouvido._stream is None:
+            # modo texto: nao ha microfone aberto, e esperar por voz aqui
+            # cancelaria tudo em silencio
+            try:
+                resposta = reflexos.normalizar(input("  confirma? (s/n) "))
+            except (EOFError, KeyboardInterrupt):
+                return False
+        else:
+            self.ui.estado("ouvindo")
+            audio = self.ouvido.gravar_fala(ao_nivel=self.ui.nivel, espera=5.0)
+            self.ui.nivel(0.0)
+            if audio is None:
+                log.info("confirmacao: ninguem respondeu")
+                return False
+            resposta = reflexos.normalizar(transcricao.transcrever(audio))
+        log.info("confirmacao: %r", resposta)
+        if not resposta:
+            return False
+        if re.search(r"\b(nao|para|cancela|deixa|esquece|negativo)\b", resposta):
+            return False
+        return bool(re.search(r"\b(sim|isso|pode|confirmo|confirma|manda|"
+                              r"vai|claro|positivo|aham|uhum|ok|beleza)\b", resposta))
+
+    def _e_destrutivo(self, texto: str) -> str | None:
+        """Devolve o que o pedido parece querer destruir, ou None.
+
+        Peca larga de proposito: e melhor confirmar uma vez a mais do que
+        deixar passar um "apaga tudo" que voce nunca disse.
+        """
+        if not config.CONFIRMAR_DESTRUTIVO:
+            return None
+        chave = reflexos.normalizar(texto)
+        gatilhos = [
+            (r"\b(apag|delet|remov|exclu|destro|zera|limpa)\w*", "apagar"),
+            (r"\bformata\w*", "formatar"),
+            (r"\b(desinstala|remove)\w*\s+(o\s+|a\s+)?program", "desinstalar"),
+            (r"\bmove\w*\s+(tudo|todos|toda)\b", "mover tudo"),
+            (r"\brenomeia\w*\s+(tudo|todos|toda)\b", "renomear tudo"),
+            (r"\b(mata|encerra|finaliza)\w*\s+(todos|tudo)\b", "encerrar tudo"),
+            (r"\bsobrescrev\w*", "sobrescrever"),
+            (r"\bgit\s+(reset|clean|push\s+--?force)\b", "desfazer no git"),
+        ]
+        for padrao, rotulo in gatilhos:
+            if re.search(padrao, chave):
+                return rotulo
+        return None
+
+    # -------------------------------------------------------------- memoria
+    def _tentar_memoria(self, texto: str) -> bool:
+        """"lembra que...", "esquece...", "o que voce sabe sobre mim"."""
+        chave, original = reflexos.preparar(texto)
+
+        m = re.search(r"^(lembra|anota|guarda|memoriza)\w*\s+(que\s+|de\s+)?"
+                      r"(?P<fato>.+)$", chave)
+        if m:
+            fato = original[m.start("fato"):m.end("fato")].strip()
+            if memoria.lembrar(fato):
+                self.falar(falas.frase("guardei"))
+            else:
+                self.falar("Isso eu ja sabia.")
+            return True
+
+        m = re.search(r"^(esquec\w+|apaga da memoria|nao lembra mais)\s+"
+                      r"(que\s+|o que\s+|sobre\s+|do\s+|da\s+)?(?P<assunto>.+)$",
+                      chave)
+        if m:
+            assunto = original[m.start("assunto"):m.end("assunto")].strip()
+            quantos = memoria.esquecer(assunto)
+            self.falar(f"Esqueci {quantos} coisa." if quantos == 1
+                       else f"Esqueci {quantos} coisas." if quantos
+                       else "Nao tinha nada sobre isso.")
+            return True
+
+        if re.search(r"\bo que voce sabe\b|\bsua memoria\b|"
+                     r"\bo que voce lembra\b|\bquem sou eu\b", chave):
+            lista = memoria.fatos()
+            if not lista:
+                self.falar("Ainda nao sei nada sobre voce. "
+                           "E so dizer: lembra que...")
+            else:
+                limpos = [re.sub(r"\s+_\(desde.*?\)_", "", f[2:]) for f in lista]
+                quantas = ("Sei uma coisa" if len(limpos) == 1
+                           else f"Sei {len(limpos)} coisas")
+                self.falar(f"{quantas}. " + ". ".join(limpos[:5])
+                           + ("." if len(limpos) <= 5 else ", entre outras."))
+            return True
+        return False
+
+    # ------------------------------------------------------------- lembretes
+    def _lembrete_disparou(self, item: Lembrete) -> None:
+        """Chamado pelo timer, na hora marcada."""
+        chave = "tempo_acabou" if item.e_temporizador else "lembrete_disparou"
+        aviso = falas.frase(chave, alvo=item.texto or "o tempo")
+        notificar.avisar(item.texto or "Acabou o tempo.", titulo=f"{config.NOME}")
+        # se voce estiver falando com ele agora, espera a vez
+        while self._atendendo.locked():
+            time.sleep(0.4)
+        self.falar(aviso)
+
+    def _tentar_lembrete(self, texto: str) -> bool:
+        """Lembretes precisam da agenda, que e estado -- por isso nao estao
+        junto dos reflexos, que sao funcoes puras sobre o texto."""
+        chave = reflexos.normalizar(texto)
+
+        if re.search(r"\b(cancela|apaga|limpa)\w*\s+(os\s+|todos os\s+)?"
+                     r"(lembretes?|temporizador\w*|timers?|alarmes?)\b", chave):
+            quantos = self.agenda.cancelar_todos()
+            self.falar(falas.frase("lembretes_cancelados") if quantos
+                       else falas.frase("sem_lembretes"))
+            return True
+
+        if re.search(r"\b(quais|quantos|tem algum|meus)\b.*\b(lembrete|temporizador|timer)",
+                     chave):
+            itens = self.agenda.listar()
+            if not itens:
+                self.falar(falas.frase("sem_lembretes"))
+            elif len(itens) == 1:
+                item = itens[0]
+                falta = interpretar.falar_duracao(item.faltam())
+                self.falar(f"Um so: {item.texto or 'temporizador'}, daqui a {falta}.")
+            else:
+                partes = [f"{i.texto or 'temporizador'} em "
+                          f"{interpretar.falar_duracao(i.faltam())}" for i in itens[:3]]
+                self.falar(f"Tenho {len(itens)}: " + "; ".join(partes) + ".")
+            return True
+
+        gatilho = re.search(
+            r"\b(me lembr\w+|lembr[ae]|me avis\w+|temporizador|timer|alarme|"
+            r"marca|conta|cronometr\w+)\b", chave)
+        if not gatilho:
+            return False
+        segundos = interpretar.interpretar_duracao(chave)
+        if not segundos:
+            return False  # falou de lembrete mas sem tempo: deixa o Claude ver
+
+        # o que lembrar: o que vem depois de "de"/"para"/"pra", ou nada
+        assunto = ""
+        alvo = re.search(r"\b(?:de|do|da|para|pra|que)\s+(?P<o_que>.+)$", chave)
+        if alvo:
+            bruto = alvo.group("o_que").strip()
+            # nao confundir "em 10 minutos" que ficou depois do "de"
+            if not interpretar.interpretar_duracao(bruto):
+                assunto = bruto
+
+        e_timer = bool(re.search(r"\b(temporizador|timer|cronometr|conta)\b", chave))
+        self.agenda.marcar(segundos, assunto, temporizador=e_timer and not assunto)
+        self.falar(falas.frase("lembrete_marcado",
+                               alvo=interpretar.falar_duracao(segundos)))
+        return True
+
+    def responder(self, texto: str) -> bool:
+        """Trata um pedido. False = a conversa acabou aqui."""
+        self.ultimo_pedido = texto
+
+        # "repete" precisa da memoria do proprio Orion, entao mora fora dos
+        # reflexos, que sao funcoes puras sobre o texto.
+        if _REPETIR.search(reflexos.normalizar(texto)):
+            if self.ultima_fala:
+                self.falar(self.ultima_fala)
+            else:
+                self.falar("Ainda nao falei nada.")
+            return True
+
+        if self._tentar_lembrete(texto):
+            return True
+
+        if self._tentar_memoria(texto):
+            return True
+
+        reflexo = reflexos.tentar(texto)
+        if reflexo is not None:
+            if reflexo.calar:
+                voz.calar()
+                self.ui.estado("repouso")
+            if reflexo.fala:
+                self.falar(reflexo.fala)
+            self._anotar(texto, reflexo.fala, "reflexo")
+            if reflexo.encerrar:
+                self.encerrar()
+                return False
+            return True
+
+        # Perguntas sobre "isso" e "esse erro" so tem resposta se ele puder
+        # ver o que voce esta vendo. A captura acontece agora, no instante da
+        # pergunta -- nao ha camera de tela ligada.
+        if config.VER_TELA and tela.pergunta_sobre_a_tela(reflexos.normalizar(texto)):
+            self.falar(falas.frase("olhando"))
+            caminho = tela.capturar()
+            if caminho is None:
+                self.falar("Nao consegui capturar a tela.")
+                return True
+            return self._tarefa_longa(tela.montar_pedido(texto, caminho))
+
+        # Antes de mandar para quem tem acesso a maquina inteira, conferir se o
+        # pedido apaga alguma coisa -- e, se apagar, ouvir voce dizer que sim.
+        alvo = self._e_destrutivo(texto)
+        if alvo:
+            log.info("pedido destrutivo (%s); pedindo confirmacao", alvo)
+            if not self._confirmar(f"Isso e para {alvo}. Entendi: {texto}."
+                                   " Confirma?"):
+                self.falar(falas.frase("cancelado"))
+                self._anotar(texto, "cancelado na confirmacao", "recusado")
+                return True
+
+        return self._tarefa_longa(texto)
+
+    def _tarefa_longa(self, texto: str) -> bool:
+        """Manda para o Claude. Se demorar, devolve o microfone e avisa depois.
+
+        Devolve False quando a tarefa foi para segundo plano -- ai a conversa
+        encerra, porque ficar te ouvindo enquanto trabalha nao leva a nada.
+        """
+        self.ui.estado("pensando")
+        caixa: dict[str, str] = {}
+        pronto = threading.Event()
+
+        def trabalhar() -> None:
+            try:
+                caixa["resposta"] = self.cerebro.perguntar(texto)
+            except Exception as erro:  # noqa: BLE001
+                log.exception("cerebro falhou")
+                caixa["resposta"] = f"Nao consegui: {erro}"
+            finally:
+                pronto.set()
+
+        inicio = time.time()
+        self._ultimo_uso = inicio
+        threading.Thread(target=trabalhar, name="cerebro", daemon=True).start()
+
+        # Uma batida de silencio e o que a gente aguenta antes de achar que o
+        # outro nao ouviu. Se a resposta ja chegou, nao ha o que preencher --
+        # e dizer "um segundo" para em seguida responder soaria bobo.
+        if not pronto.wait(RESPIRO):
+            self.falar(falas.frase("pensando"))
+            self.ui.estado("pensando")
+
+        restante = max(0.0, PACIENCIA - (time.time() - inicio))
+        if not pronto.wait(restante):
+            # vai demorar: libera voce e continua trabalhando em segundo plano
+            self.falar(falas.frase("aguarde"))
+            self.ui.estado("pensando")
+            threading.Thread(
+                target=self._avisar_quando_pronto,
+                args=(texto, caixa, pronto, inicio),
+                daemon=True,
+            ).start()
+            return False
+
+        resposta = caixa.get("resposta", "Feito.")
+        self.falar(resposta)
+        self._anotar(texto, resposta, "claude")
+        return True
+
+    def _avisar_quando_pronto(self, pedido: str, caixa: dict, pronto: threading.Event,
+                              inicio: float) -> None:
+        pronto.wait(config.CLAUDE_TIMEOUT + 30)
+        resposta = caixa.get("resposta", "Terminei, mas nao sei dizer o resultado.")
+        levou = time.time() - inicio
+        log.info("tarefa em segundo plano terminou em %.0f s", levou)
+        notificar.avisar(resposta, titulo=f"{config.NOME}: terminei")
+        # nao atropela se voce estiver falando com ele nesse instante
+        while self._atendendo.locked():
+            time.sleep(0.4)
+        self.falar(resposta)
+        self._anotar(pedido, resposta, "claude-longo")
+
+    # -------------------------------------------------------------- vigilia
+    def _preparar_vigia(self) -> bool:
+        """Constroi o detector de wake word. Sozinho leva ~1,5 s.
+
+        Isto roda ANTES do aquecimento de proposito. Quando estava junto, o
+        Whisper carregando e o Claude subindo disputavam a GIL com esta thread
+        e o vigia so ficava pronto 41 s depois de abrir o programa -- 41 s em
+        que voce dizia "hey jarvis" e nada acontecia, sem nenhum aviso.
+        """
+        try:
+            if config.WAKE_MOTOR == "proprio":
+                from .audio.wake_proprio import VigiaProprio
+
+                self.vigia = VigiaProprio()
+            else:
+                self.vigia = wake_fabrica.Vigia()
+            return True
+        except Exception:  # noqa: BLE001
+            log.exception("wake word indisponivel; so o atalho vai funcionar")
+            return False
+
+    def _loop_vigia(self) -> None:
+        if self.vigia is None:
+            return
+        palavra = getattr(self.vigia, "palavra", config.WAKE_MODELO)
+        log.info("escutando por %r", palavra)
+        while self._vivo.is_set():
+            # So existe UMA fila de audio. Enquanto um atendimento esta em
+            # curso, quem le e o gravador -- se o vigia continuasse lendo,
+            # os dois roubariam blocos um do outro e a sua frase sairia
+            # picotada. Entao aqui ele sai de cena e espera.
+            if self._atendendo.locked():
+                time.sleep(0.15)
+                continue
+
+            for bloco in self.ouvido.blocos(timeout=0.5):
+                if not self._vivo.is_set():
+                    return
+                if self._atendendo.locked():
+                    break  # alguem assumiu o microfone
+                # respiracao suave na esfera enquanto ele esta so escutando
+                if not voz.esta_falando():
+                    self.ui.nivel(min(1.0, self.ouvido.nivel / 0.25) * 0.35)
+                if self.vigia.ouviu(bloco):
+                    threading.Thread(target=self.atender, name="atendente",
+                                     daemon=True).start()
+                    break
+
+    def _vigiar_microfone(self) -> None:
+        """Garante que ele nunca fique surdo sem ninguem perceber.
+
+        Sao dois problemas diferentes, e os dois acontecem de verdade:
+
+        1. O DISPOSITIVO SUMIU. Voce tirou o fone, o driver reiniciou, o
+           Windows trocou o padrao. O stream continua "aberto" e nao levanta
+           erro nenhum -- simplesmente para de entregar audio. Do lado de fora
+           parece que o Orion so nao esta sendo chamado. Por isso a checagem e
+           por tempo desde o ultimo bloco, e nao por excecao.
+
+        2. O MICROFONE CERTO APARECEU. Voce ligou o PC, o Orion subiu sozinho e
+           so depois voce plugou o headset. Sem isto ele passaria o dia inteiro
+           no microfone errado.
+        """
+        while self._vivo.is_set():
+            time.sleep(config.MICROFONE_CHECAGEM)
+            if not self._vivo.is_set():
+                return
+            # durante um atendimento o microfone esta em uso legitimo
+            if self._atendendo.locked() or voz.esta_falando():
+                continue
+            try:
+                parado = self.ouvido.mudo_ha()
+                if parado > config.MICROFONE_SILENCIO_MAXIMO:
+                    if self.ouvido.reabrir(f"sem audio ha {parado:.0f}s"):
+                        self._recomecar_vigia()
+                    continue
+                if self.ouvido.preferido_apareceu():
+                    if self.ouvido.reabrir("o microfone preferido apareceu"):
+                        self._recomecar_vigia()
+            except Exception:  # noqa: BLE001
+                log.exception("falha na supervisao do microfone")
+
+    def _recomecar_vigia(self) -> None:
+        """Depois de trocar de microfone o detector precisa zerar: o buffer
+        dele tem pedacos do aparelho antigo, com outro ganho e outro ruido."""
+        if self.vigia:
+            try:
+                self.vigia.reiniciar()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _reciclar_cerebro(self) -> None:
+        """Derruba o Claude depois de um tempo parado.
+
+        Vivendo ligado o dia inteiro, uma conversa unica cresceria sem parar --
+        e como cada turno reenvia o historico, a pergunta das seis da tarde
+        pagaria por tudo que voce falou de manha. Derrubar nao custa nada; a
+        proxima pergunta paga a subida, e o "deixa eu ver" cobre a espera.
+        """
+        if config.CLAUDE_RECICLAR_APOS <= 0:
+            return
+        limite = config.CLAUDE_RECICLAR_APOS * 60
+        while self._vivo.is_set():
+            time.sleep(30)
+            parado = time.time() - self._ultimo_uso
+            if parado < limite or self._atendendo.locked():
+                continue
+            if self.cerebro._vivo():
+                log.info("cerebro parado ha %.0f min; reciclando", parado / 60)
+                self.cerebro.esquecer()
+            self._ultimo_uso = time.time()  # so avisa de novo depois de usar
+
+    def _aquecer(self) -> None:
+        """Paga as esperas caras no arranque, e nao no seu primeiro pedido:
+        o Whisper carregando (~10 s) e o Claude Code subindo (~13 s)."""
+        try:
+            transcricao.carregar()
+        except Exception:  # noqa: BLE001
+            log.exception("nao consegui carregar o Whisper")
+
+        self.cerebro.aquecer()
+
+    def _preparar_falas(self) -> None:
+        """Sintetiza as frases fixas dele antes de precisarem ser ditas.
+
+        Em thread propria, e nao junto do resto do aquecimento: a primeira
+        montagem leva ~2 minutos de rede (104 frases), e ninguem deve esperar
+        o cerebro subir por causa disso. Da segunda vez em diante e instantaneo,
+        porque os arquivos ficam em .cache/falas/.
+        """
+        try:
+            fixas = {f for formas in falas.FORMAS.values() for f in formas
+                     if f and "{" not in f}
+            voz.preparar_cache(sorted(fixas))
+        except Exception:  # noqa: BLE001 -- cache e luxo, nunca obrigacao
+            log.debug("cache de falas falhou", exc_info=True)
+
+    # ----------------------------------------------------------------- vida
+    def acordar_manual(self) -> None:
+        """Atalho de teclado ou clique na esfera."""
+        self.ui.auto_mostrar()
+        threading.Thread(target=self.atender, name="atendente", daemon=True).start()
+
+    def _atalho(self) -> None:
+        try:
+            from pynput import keyboard
+
+            ouvinte = keyboard.GlobalHotKeys({config.ATALHO: self.acordar_manual})
+            ouvinte.daemon = True
+            ouvinte.start()
+            log.info("atalho ativo: %s", config.ATALHO)
+        except Exception:  # noqa: BLE001
+            log.exception("nao consegui registrar o atalho %s", config.ATALHO)
+
+    def _bandeja(self) -> None:
+        try:
+            import pystray
+            from PIL import Image, ImageDraw
+
+            img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+            desenho = ImageDraw.Draw(img)
+            desenho.ellipse((6, 6, 58, 58), fill=(34, 211, 238, 255))
+            desenho.ellipse((20, 20, 44, 44), fill=(5, 7, 13, 255))
+
+            menu = pystray.Menu(
+                pystray.MenuItem("Falar agora", lambda: self.acordar_manual()),
+                pystray.MenuItem("Mostrar / esconder", lambda: self.ui.alternar()),
+                pystray.MenuItem("Esquecer o contexto", lambda: self.cerebro.esquecer()),
+                pystray.MenuItem("Sair", lambda: self.encerrar()),
+            )
+            icone = pystray.Icon(config.NOME, img, config.NOME, menu)
+            threading.Thread(target=icone.run, name="bandeja", daemon=True).start()
+            self._icone = icone
+        except Exception:  # noqa: BLE001
+            log.exception("bandeja indisponivel")
+
+    def _viver(self) -> None:
+        """O corpo do assistente. Roda em paralelo ao loop da janela."""
+        self._vivo.set()
+        voz.definir_medidor(self.ui.nivel)
+        voz.iniciar()
+        self.ouvido.abrir()
+        self._atalho()
+        self._bandeja()
+
+        # Ordem importa: o ouvido fica pronto primeiro, o resto aquece depois.
+        # Assim o "online" que ele fala e verdade -- a partir dali chamar
+        # funciona. O Whisper e o Claude terminam de subir em segundo plano;
+        # se voce falar antes, o pedido apenas espera eles.
+        ouvindo = self._preparar_vigia() if config.WAKE_LIGADO else False
+        if ouvindo:
+            threading.Thread(target=self._loop_vigia, name="vigia", daemon=True).start()
+        threading.Thread(target=self._aquecer, name="aquecimento", daemon=True).start()
+        threading.Thread(target=self._reciclar_cerebro, name="reciclagem",
+                         daemon=True).start()
+        threading.Thread(target=self._vigiar_microfone, name="supervisao",
+                         daemon=True).start()
+        threading.Thread(target=self._preparar_falas, name="cache-falas",
+                         daemon=True).start()
+
+        self.falar(falas.frase("online", alvo=config.NOME))
+        while self._vivo.is_set():
+            time.sleep(0.5)
+
+    def encerrar(self) -> None:
+        log.info("encerrando")
+        self._vivo.clear()
+        voz.calar()
+        self.ouvido.fechar()
+        self.cerebro.esquecer()   # derruba o processo do Claude junto
+        icone = getattr(self, "_icone", None)
+        if icone:
+            try:
+                icone.stop()
+            except Exception:  # noqa: BLE001
+                pass
+        self.ui.encerrar()
+
+    def rodar(self) -> None:
+        self.ui.criar(ao_acordar=self.acordar_manual)
+        self.ui.rodar(self._viver)

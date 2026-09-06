@@ -1,0 +1,27 @@
+# --- ouvido ---
+sounddevice==0.4.7          # captura do microfone
+numpy<2                     # ctranslate2 ainda nao gosta do numpy 2.x
+openwakeword==0.6.0         # wake word "hey jarvis" offline
+onnxruntime==1.17.3         # backend do openwakeword no Windows
+faster-whisper==1.0.3       # transcricao PT-BR local
+
+# --- boca ---
+edge-tts>=7.2.8            # vozes neurais PT-BR, gratis (6.x quebrou: 403 da Microsoft)
+soundfile==0.12.1           # tocar o audio gerado
+
+# --- quem e voce ---
+opencv-python==4.10.0.84    # detecta e reconhece rosto (YuNet + SFace)
+kaldi-native-fbank           # a entrada do modelo de voz, sem reescrever
+
+# --- maos ---
+playwright==1.44.0          # navegar de verdade no Chrome
+psutil==5.9.8               # abrir/fechar programas
+pycaw==20240210             # volume do Windows
+comtypes==1.4.1
+
+# --- corpo ---
+pynput==1.7.7               # atalho de teclado global
+pystray==0.19.5             # icone na bandeja
+Pillow==10.3.0
+win11toast==0.35            # notificacoes do Windows
+python-dotenv==1.0.1

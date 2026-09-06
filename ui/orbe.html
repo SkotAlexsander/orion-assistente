@@ -1,0 +1,359 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Orion</title>
+<style>
+  :root{
+    --idle:#22d3ee; --ouvindo:#4ade80; --pensando:#a855f7;
+    --falando:#38bdf8; --erro:#f43f5e;
+  }
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{
+    width:100%;height:100%;overflow:hidden;background:transparent;
+    font-family:"Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;
+    color:#cbd5e1;user-select:none;cursor:default;
+  }
+  /* o painel escuro so aparece quando a janela NAO e transparente */
+  #painel{
+    position:fixed;inset:0;z-index:-1;border-radius:18px;
+    background:radial-gradient(120% 100% at 50% 0%,#0b1220 0%,#05070d 70%);
+  }
+  body.transparente #painel{display:none}
+  body.transparente #hud{background:none}
+  #palco{position:fixed;inset:0}
+  canvas{display:block}
+
+  /* toda a moldura arrasta a janela; o WebView2 entende esta classe */
+  #arrasto{position:fixed;inset:0;-webkit-app-region:drag;app-region:drag;z-index:1}
+  #arrasto *{-webkit-app-region:no-drag;app-region:no-drag}
+
+  #hud{
+    position:fixed;left:0;right:0;bottom:0;z-index:3;
+    padding:0 24px 22px;text-align:center;pointer-events:none;
+    background:linear-gradient(to top,rgba(5,7,13,.92) 30%,transparent);
+  }
+  #estado{
+    font-size:10px;letter-spacing:.28em;text-transform:uppercase;
+    color:var(--cor,#22d3ee);opacity:.85;margin-bottom:8px;
+    text-shadow:0 0 14px var(--cor,#22d3ee);
+    transition:color .4s ease;
+  }
+  #legenda{
+    font-size:13.5px;line-height:1.45;color:#e2e8f0;min-height:2.9em;
+    opacity:0;transform:translateY(6px);
+    transition:opacity .35s ease,transform .35s ease;
+  }
+  #legenda.visivel{opacity:.92;transform:none}
+  #legenda.usuario{color:#94a3b8;font-style:italic}
+
+  #fechar{
+    position:fixed;top:10px;right:12px;z-index:4;
+    width:26px;height:26px;border:none;border-radius:50%;
+    background:transparent;color:#475569;font-size:15px;line-height:1;
+    cursor:pointer;opacity:0;transition:opacity .25s ease,color .2s ease;
+    -webkit-app-region:no-drag;app-region:no-drag;
+  }
+  body:hover #fechar{opacity:1}
+  #fechar:hover{color:#f43f5e;background:rgba(244,63,94,.1)}
+
+  /* clarao que acompanha o estado, por tras de tudo */
+  #aura{
+    position:fixed;left:50%;top:42%;transform:translate(-50%,-50%);
+    width:78%;aspect-ratio:1;border-radius:50%;z-index:0;
+    background:radial-gradient(circle,var(--cor,#22d3ee) 0%,transparent 68%);
+    opacity:.13;filter:blur(38px);
+    transition:background .6s ease;
+  }
+</style>
+</head>
+<body>
+  <div id="painel"></div>
+  <div id="aura"></div>
+  <div id="palco"></div>
+  <div id="arrasto"></div>
+  <button id="fechar" title="Esconder (Ctrl+Alt+J traz de volta)">&#10005;</button>
+  <div id="hud">
+    <div id="estado">em repouso</div>
+    <div id="legenda"></div>
+  </div>
+
+<script src="vendor/three.min.js"></script>
+<script>
+/* ------------------------------------------------------------------ *
+ *  O NUCLEO                                                          *
+ *  Uma icosaedro subdividida, deformada por ruido simplex 3D.        *
+ *  Dois campos de ruido: um lento (a "respiracao") e um rapido       *
+ *  amarrado a amplitude do audio (a reacao a voz).                   *
+ * ------------------------------------------------------------------ */
+
+const CORES = {
+  repouso:  new THREE.Color(0x22d3ee),
+  ouvindo:  new THREE.Color(0x4ade80),
+  pensando: new THREE.Color(0xa855f7),
+  falando:  new THREE.Color(0x38bdf8),
+  erro:     new THREE.Color(0xf43f5e),
+};
+const ROTULOS = {
+  repouso:"em repouso", ouvindo:"ouvindo", pensando:"processando",
+  falando:"respondendo", erro:"falhou",
+};
+
+let nivelAlvo = 0, nivel = 0;          // amplitude do audio, suavizada
+let intensidadeAlvo = 0, intensidade = 0;
+
+// a classe .transparente no <body> (posta pelo Python no load) some com o
+// painel escuro e deixa so a esfera flutuando sobre a area de trabalho
+const palco = document.getElementById("palco");
+const cena = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
+camera.position.z = 5.6;
+
+// tudo mora neste grupo, deslocado para cima para liberar o rodape do HUD
+const grupo = new THREE.Group();
+grupo.position.y = 0.42;
+cena.add(grupo);
+
+const renderer = new THREE.WebGLRenderer({antialias:true, alpha:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+palco.appendChild(renderer.domElement);
+
+/* ---------------------------------------------------- ruido simplex 3D */
+const RUIDO = `
+vec3 mod289(vec3 x){return x-floor(x*(1.0/289.0))*289.0;}
+vec4 mod289(vec4 x){return x-floor(x*(1.0/289.0))*289.0;}
+vec4 permute(vec4 x){return mod289(((x*34.0)+1.0)*x);}
+vec4 taylorInvSqrt(vec4 r){return 1.79284291400159-0.85373472095314*r;}
+float snoise(vec3 v){
+  const vec2 C=vec2(1.0/6.0,1.0/3.0); const vec4 D=vec4(0.0,0.5,1.0,2.0);
+  vec3 i=floor(v+dot(v,C.yyy)); vec3 x0=v-i+dot(i,C.xxx);
+  vec3 g=step(x0.yzx,x0.xyz); vec3 l=1.0-g;
+  vec3 i1=min(g.xyz,l.zxy); vec3 i2=max(g.xyz,l.zxy);
+  vec3 x1=x0-i1+C.xxx; vec3 x2=x0-i2+C.yyy; vec3 x3=x0-D.yyy;
+  i=mod289(i);
+  vec4 p=permute(permute(permute(
+      i.z+vec4(0.0,i1.z,i2.z,1.0))
+    + i.y+vec4(0.0,i1.y,i2.y,1.0))
+    + i.x+vec4(0.0,i1.x,i2.x,1.0));
+  float n_=0.142857142857; vec3 ns=n_*D.wyz-D.xzx;
+  vec4 j=p-49.0*floor(p*ns.z*ns.z);
+  vec4 x_=floor(j*ns.z); vec4 y_=floor(j-7.0*x_);
+  vec4 x=x_*ns.x+ns.yyyy; vec4 y=y_*ns.x+ns.yyyy; vec4 h=1.0-abs(x)-abs(y);
+  vec4 b0=vec4(x.xy,y.xy); vec4 b1=vec4(x.zw,y.zw);
+  vec4 s0=floor(b0)*2.0+1.0; vec4 s1=floor(b1)*2.0+1.0; vec4 sh=-step(h,vec4(0.0));
+  vec4 a0=b0.xzyw+s0.xzyw*sh.xxyy; vec4 a1=b1.xzyw+s1.xzyw*sh.zzww;
+  vec3 p0=vec3(a0.xy,h.x); vec3 p1=vec3(a0.zw,h.y);
+  vec3 p2=vec3(a1.xy,h.z); vec3 p3=vec3(a1.zw,h.w);
+  vec4 norm=taylorInvSqrt(vec4(dot(p0,p0),dot(p1,p1),dot(p2,p2),dot(p3,p3)));
+  p0*=norm.x;p1*=norm.y;p2*=norm.z;p3*=norm.w;
+  vec4 m=max(0.6-vec4(dot(x0,x0),dot(x1,x1),dot(x2,x2),dot(x3,x3)),0.0); m=m*m;
+  return 42.0*dot(m*m,vec4(dot(p0,x0),dot(p1,x1),dot(p2,x2),dot(p3,x3)));
+}`;
+
+const uniformes = {
+  uTempo:      {value:0},
+  uNivel:      {value:0},   // amplitude do audio 0..1
+  uIntensidade:{value:0},   // quao "agitado" esta o estado
+  uCor:        {value:CORES.repouso.clone()},
+};
+
+/* -------------------------------------------------------- nucleo solido */
+const materialNucleo = new THREE.ShaderMaterial({
+  uniforms: uniformes,
+  transparent: true,
+  vertexShader: RUIDO + `
+    uniform float uTempo, uNivel, uIntensidade;
+    varying float vDeform;
+    varying vec3 vNormalW, vPosW;
+    void main(){
+      // respiracao lenta: quase lisa parada, encorpa conforme ele se agita
+      float lento = snoise(normal * 1.5 + uTempo * 0.20)
+                    * (0.028 + uIntensidade * 0.055);
+      // crista rapida, amarrada a voz
+      float rapido = snoise(normal * 3.4 + uTempo * (1.1 + uIntensidade * 2.2))
+                     * (0.018 + uNivel * 0.30);
+      float d = lento + rapido;
+      vDeform = d;
+      vec3 pos = position * (1.0 + d);
+      vNormalW = normalize(normalMatrix * normal);
+      vec4 mv = modelViewMatrix * vec4(pos, 1.0);
+      vPosW = mv.xyz;
+      gl_Position = projectionMatrix * mv;
+    }`,
+  fragmentShader: `
+    uniform vec3 uCor; uniform float uNivel, uIntensidade;
+    varying float vDeform; varying vec3 vNormalW, vPosW;
+    void main(){
+      // fresnel: borda acesa, miolo escuro - da a sensacao de casca de energia
+      vec3 visao = normalize(-vPosW);
+      float fres = pow(1.0 - max(dot(visao, normalize(vNormalW)), 0.0), 2.4);
+      float cristas = smoothstep(-0.05, 0.16, vDeform);
+      vec3 cor = uCor * (0.30 + fres * 1.7 + cristas * 0.55);
+      cor += uCor * uNivel * 0.9;
+      float alfa = 0.20 + fres * 0.72 + uNivel * 0.18;
+      gl_FragColor = vec4(cor, alfa);
+    }`,
+});
+const nucleo = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 48), materialNucleo);
+grupo.add(nucleo);
+
+/* ------------------------------------------------------ casca de arame */
+const materialCasca = new THREE.ShaderMaterial({
+  uniforms: uniformes,
+  transparent: true,
+  wireframe: true,
+  blending: THREE.AdditiveBlending,
+  depthWrite: false,
+  vertexShader: RUIDO + `
+    uniform float uTempo, uNivel, uIntensidade;
+    varying float vD;
+    void main(){
+      float d = snoise(normal * 2.1 - uTempo * 0.3)
+                * (0.020 + uIntensidade * 0.045 + uNivel * 0.30);
+      vD = d;
+      vec3 pos = position * (1.17 + d);
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+    }`,
+  fragmentShader: `
+    uniform vec3 uCor; uniform float uNivel;
+    varying float vD;
+    void main(){
+      float a = 0.050 + abs(vD) * 2.4 + uNivel * 0.22;
+      gl_FragColor = vec4(uCor, a);
+    }`,
+});
+const casca = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 12), materialCasca);
+grupo.add(casca);
+
+/* ------------------------------------------------------------ particulas */
+const QTD = 1400;
+const posicoes = new Float32Array(QTD * 3);
+const semear = new Float32Array(QTD);
+for (let i = 0; i < QTD; i++){
+  // distribuicao uniforme numa casca esferica
+  const u = Math.random(), v = Math.random();
+  const theta = 2 * Math.PI * u, phi = Math.acos(2 * v - 1);
+  const r = 1.45 + Math.random() * 0.95;
+  posicoes[i*3]   = r * Math.sin(phi) * Math.cos(theta);
+  posicoes[i*3+1] = r * Math.sin(phi) * Math.sin(theta);
+  posicoes[i*3+2] = r * Math.cos(phi);
+  semear[i] = Math.random();
+}
+const geoPart = new THREE.BufferGeometry();
+geoPart.setAttribute("position", new THREE.BufferAttribute(posicoes, 3));
+geoPart.setAttribute("semente",  new THREE.BufferAttribute(semear, 1));
+
+const particulas = new THREE.Points(geoPart, new THREE.ShaderMaterial({
+  uniforms: uniformes,
+  transparent: true,
+  blending: THREE.AdditiveBlending,
+  depthWrite: false,
+  vertexShader: `
+    uniform float uTempo, uNivel, uIntensidade;
+    attribute float semente;
+    varying float vBrilho;
+    void main(){
+      vec3 pos = position;
+      // sobe e desce devagar, cada uma no seu tempo
+      float f = uTempo * (0.25 + semente * 0.5) + semente * 6.28;
+      pos *= 1.0 + sin(f) * 0.05 + uNivel * 0.22;
+      vBrilho = 0.25 + 0.75 * pow(abs(sin(f * 0.7)), 3.0) + uNivel * 0.5;
+      vec4 mv = modelViewMatrix * vec4(pos, 1.0);
+      gl_PointSize = (1.1 + semente * 2.0 + uNivel * 3.5) * (3.0 / -mv.z);
+      gl_Position = projectionMatrix * mv;
+    }`,
+  fragmentShader: `
+    uniform vec3 uCor;
+    varying float vBrilho;
+    void main(){
+      vec2 c = gl_PointCoord - 0.5;
+      float d = length(c);
+      if (d > 0.5) discard;
+      float a = smoothstep(0.5, 0.0, d) * vBrilho * 0.55;
+      gl_FragColor = vec4(uCor, a);
+    }`,
+}));
+grupo.add(particulas);
+
+/* ------------------------------------------------------------ animacao */
+const relogio = new THREE.Clock();
+const corAlvo = CORES.repouso.clone();
+
+function quadro(){
+  requestAnimationFrame(quadro);
+  const dt = Math.min(relogio.getDelta(), 0.05);
+  const t = relogio.getElapsedTime();
+
+  // suavizacoes: nada muda em degrau, tudo desliza
+  nivel       += (nivelAlvo - nivel) * Math.min(1, dt * (nivelAlvo > nivel ? 14 : 5));
+  intensidade += (intensidadeAlvo - intensidade) * Math.min(1, dt * 3);
+  uniformes.uCor.value.lerp(corAlvo, Math.min(1, dt * 3));
+
+  uniformes.uTempo.value = t;
+  uniformes.uNivel.value = nivel;
+  uniformes.uIntensidade.value = intensidade;
+
+  const giro = 0.05 + intensidade * 0.55;
+  nucleo.rotation.y += dt * giro;
+  nucleo.rotation.x += dt * giro * 0.32;
+  casca.rotation.y  -= dt * giro * 0.65;
+  casca.rotation.z  += dt * giro * 0.22;
+  particulas.rotation.y += dt * 0.045;
+
+  renderer.render(cena, camera);
+}
+
+function redimensionar(){
+  const l = innerWidth, a = innerHeight;
+  renderer.setSize(l, a);
+  camera.aspect = l / a;
+  camera.updateProjectionMatrix();
+}
+addEventListener("resize", redimensionar);
+redimensionar();
+quadro();
+
+/* ------------------------------------------------- ponte com o Python */
+const elEstado  = document.getElementById("estado");
+const elLegenda = document.getElementById("legenda");
+const elAura    = document.getElementById("aura");
+let sumirLegenda = null;
+
+const AGITACAO = {repouso:0.0, ouvindo:0.45, pensando:1.0, falando:0.6, erro:0.3};
+
+window.orion = {
+  estado(nome){
+    if (!CORES[nome]) return;
+    corAlvo.copy(CORES[nome]);
+    intensidadeAlvo = AGITACAO[nome] || 0;
+    if (nome === "repouso") nivelAlvo = 0;
+    elEstado.textContent = ROTULOS[nome];
+    const hex = "#" + CORES[nome].getHexString();
+    elEstado.style.setProperty("--cor", hex);
+    elAura.style.setProperty("--cor", hex);
+  },
+  nivel(v){ nivelAlvo = Math.max(0, Math.min(1, v)); },
+  legenda(texto, dono){
+    elLegenda.textContent = texto || "";
+    elLegenda.classList.toggle("usuario", dono === "usuario");
+    elLegenda.classList.toggle("visivel", !!texto);
+    clearTimeout(sumirLegenda);
+    if (texto) sumirLegenda = setTimeout(function(){
+      elLegenda.classList.remove("visivel");
+    }, 9000);
+  },
+};
+
+// clicar na esfera = falar com ela (mesmo efeito do atalho)
+palco.addEventListener("click", function(){
+  if (window.pywebview && window.pywebview.api && window.pywebview.api.acordar)
+    window.pywebview.api.acordar();
+});
+document.getElementById("fechar").addEventListener("click", function(e){
+  e.stopPropagation();
+  if (window.pywebview && window.pywebview.api && window.pywebview.api.esconder)
+    window.pywebview.api.esconder();
+});
+</script>
+</body>
+</html>

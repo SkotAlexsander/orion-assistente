@@ -1,0 +1,43 @@
+# ---------------------------------------------------------------- pessoal
+# Nada aqui pode ir para um repositorio publico. Nao e paranoia: o .env tem o
+# caminho dos seus discos e o seu usuario do Windows, o log tem os titulos das
+# janelas que voce abriu (inclusive nomes de servidor e canal do Discord), e o
+# .cache guarda a ULTIMA CAPTURA DA SUA TELA.
+.env
+.cache/
+logs/
+workspace/
+assets/memoria.md
+
+# O manual da sua maquina descreve os seus discos e as suas pastas. Ha um
+# modelo versionado ao lado: a-minha-maquina.exemplo.md
+assets/manuais/a-minha-maquina.md
+
+# ------------------------------------------------------------- biometria
+# Vetores da sua voz e do seu rosto. Nao da para reconstruir voz nem imagem a
+# partir deles, mas identificam voce -- entao ficam nesta maquina e so.
+assets/perfil_voz.npz
+assets/perfil_rosto.npz
+
+# Gravacoes suas dizendo o nome dela, e o detector treinado em cima delas.
+# O .joblib comeca sintetico e inofensivo; depois do --me-conhecer ele passa a
+# ser derivado da sua voz. Ficar de fora desde o inicio evita o dia em que um
+# "git add -A" distraido publica a versao pessoal.
+treinar_wake/amostras/
+assets/wakewords/*.joblib
+
+# --------------------------------------------------------------- pesados
+# 64 MB de pesos de terceiros, que nao sao meus para redistribuir.
+#     python baixar_modelos.py
+assets/modelos/*.onnx
+
+# ~850 WAVs gerados por TTS para o treino. Refazem-se em minutos:
+#     python treinar_wake/gerar_vozes.py
+treinar_wake/dados/
+
+# ---------------------------------------------------------------- python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
