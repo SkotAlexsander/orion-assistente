@@ -156,6 +156,52 @@ SO_MINHA_VOZ = _env_bool("ORION_SO_MINHA_VOZ", False)
 # sugere um numero; abaixo dele o pedido e ignorado.
 VOZ_LIMIAR = _env_float("ORION_VOZ_LIMIAR", 0.50)
 
+# ------------------------------------------------------- ouvir e ver sempre
+# ATENCAO, leia antes de ligar: com isto ela transcreve o que for falado perto
+# do microfone mesmo sem ninguem ter chamado, e mantem a webcam aberta.
+#
+# O que entra por aqui NUNCA vira acao. Executar continua exigindo a palavra de
+# despertar ou o Ctrl+Alt+J, que passam pela verificacao de voz e pela
+# confirmacao de comando destrutivo. Ambiente e so CONTEXTO -- sem essa regra,
+# uma televisao ligada mandaria na maquina.
+#
+# Quem mais fala perto do seu computador tambem e transcrito. Nao ha como
+# separar: o microfone nao sabe de quem e a voz antes de transcrever. Pense
+# nisso se houver outra pessoa na sala.
+#
+# Vem DESLIGADO no codigo de proposito -- ninguem deveria clonar este projeto e
+# ganhar um gravador de sala sem ter pedido. Ligue no seu .env.
+ESCUTA_SEMPRE = _env_bool("ORION_ESCUTA_SEMPRE", False)
+# Quanto tempo de conversa fica guardado, em minutos. So na memoria do
+# processo: fechou o programa, acabou.
+ESCUTA_JANELA = _env_float("ORION_ESCUTA_JANELA", 12.0)
+# Um trecho de fala continua e cortado neste tamanho, em segundos. Sem teto,
+# uma conversa de dez minutos so seria transcrita quando terminasse.
+ESCUTA_SEGMENTO_MAX = _env_float("ORION_ESCUTA_SEGMENTO_MAX", 18.0)
+# Guardar em disco o que foi ouvido (logs/ouvido.jsonl). Desligado: a escuta
+# vive so na memoria do processo, e fechar o programa apaga o que foi dito.
+# Ligar e outra decisao -- vira um diario permanente de tudo o que se falou
+# perto do computador, seu e de quem mais estiver na sala.
+ESCUTA_REGISTRAR = _env_bool("ORION_ESCUTA_REGISTRAR", False)
+
+# A camera fica ABERTA e a deteccao e que e espacada. Medido aqui:
+#     abrir e fechar a cada olhada     1,8 s por olhada
+#     aberta, olhando a cada 5 s       4,1% de um nucleo
+#     aberta, olhando a cada 10 s      3,9% de um nucleo
+# Pagar 1,8 s por checagem faria "voce esta ai?" ser lenta e sempre atrasada.
+# E note os dois ultimos: dobrar o intervalo quase nao economiza, porque o
+# gasto esta em manter o stream aberto e nao em detectar. Baixar este numero
+# custa pouco; subir economiza pouco.
+# O preco de manter aberta e a luz da webcam acesa enquanto o programa roda.
+VISAO_SEMPRE = _env_bool("ORION_VISAO_SEMPRE", False)
+VISAO_INTERVALO = _env_float("ORION_VISAO_INTERVALO", 5.0)
+# Quantos segundos sem enxergar ninguem antes de dizer que a sala esvaziou.
+# Sem essa inercia o estado pisca: virar a cabeca, cocar o rosto ou uma sombra
+# ja fazem o detector perder voce, e o log vira "apareceu / ficou vazio /
+# apareceu" a cada cinco segundos -- o que nao e informacao nenhuma. Aparecer
+# e imediato; sumir precisa insistir.
+VISAO_AUSENTE_APOS = _env_float("ORION_VISAO_AUSENTE_APOS", 40.0)
+
 # --------------------------------------------------------------------- tela
 # Deixa ele capturar a tela quando voce pergunta sobre ela ("que erro e esse?",
 # "le isso pra mim"). A captura e pontual, no instante da pergunta.

@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Taylor — painel</title>
+<style>
+  /* A mesma paleta da esfera: o painel e a mesma coisa vista de outro angulo,
+     nao um segundo programa. */
+  :root{
+    --fundo:#05070d; --carta:#0b1020; --borda:#182036;
+    --texto:#e6edf7; --fraco:#8b9ab5; --tenue:#5b6883;
+    --repouso:#3f5b8a; --ouvindo:#2fd6a6; --pensando:#7a6cff;
+    --falando:#33b3ff; --erro:#ff5f6d; --ouro:#f0b429;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0; background:var(--fundo); color:var(--texto);
+    font:13px/1.55 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+    overflow:hidden;
+  }
+  a{color:inherit}
+
+  .tela{display:grid; grid-template-columns:1fr 320px; height:100vh}
+  .coluna{overflow-y:auto; padding:18px 20px}
+  .coluna::-webkit-scrollbar{width:9px}
+  .coluna::-webkit-scrollbar-thumb{background:#1b2540; border-radius:9px}
+
+  /* ---------------------------------------------------------- cabecalho */
+  header{display:flex; align-items:baseline; gap:12px; margin-bottom:4px}
+  h1{font-size:19px; margin:0; letter-spacing:.3px; font-weight:600}
+  .sub{color:var(--tenue); font-size:12px}
+  .pastilha{
+    display:inline-flex; align-items:center; gap:6px; padding:3px 10px;
+    border-radius:999px; font-size:11px; font-weight:600; letter-spacing:.4px;
+    text-transform:uppercase; background:#101a30; color:var(--fraco);
+  }
+  .pastilha b{width:7px;height:7px;border-radius:50%;background:currentColor}
+  .pastilha.repouso{color:var(--repouso)} .pastilha.ouvindo{color:var(--ouvindo)}
+  .pastilha.pensando{color:var(--pensando)} .pastilha.falando{color:var(--falando)}
+  .pastilha.erro{color:var(--erro)}
+
+  h2{
+    font-size:11px; text-transform:uppercase; letter-spacing:1.3px;
+    color:var(--tenue); margin:22px 0 9px; font-weight:600;
+  }
+  h2:first-of-type{margin-top:16px}
+
+  /* -------------------------------------------------------------- rotas */
+  .rotas{display:grid; grid-template-columns:repeat(auto-fill,minmax(228px,1fr)); gap:9px}
+  .rota{
+    background:var(--carta); border:1px solid var(--borda); border-radius:9px;
+    padding:11px 12px; position:relative;
+  }
+  .rota .topo{display:flex; align-items:center; gap:7px; margin-bottom:5px}
+  .rota .nome{font-weight:600; font-size:13px}
+  .rota .luz{width:7px;height:7px;border-radius:50%;background:#33405e;flex:none}
+  .rota.on .luz{background:var(--ouvindo); box-shadow:0 0 8px var(--ouvindo)}
+  .rota .modo{
+    font-size:10px; letter-spacing:.6px; text-transform:uppercase;
+    color:var(--tenue); margin-left:auto; border:1px solid var(--borda);
+    padding:1px 6px; border-radius:5px;
+  }
+  .rota .modo.continuo{color:var(--ouvindo); border-color:#1d4d3f}
+  .rota .modo.agendado{color:var(--ouro); border-color:#4a3a12}
+  .rota .desc{color:var(--fraco); font-size:12px}
+  .rota .custo{color:var(--tenue); font-size:11px; margin-top:6px}
+
+  /* ------------------------------------------------------------ modelos */
+  .modelos{display:flex; gap:8px; flex-wrap:wrap}
+  .modelo{
+    background:var(--carta); border:1px solid var(--borda); border-radius:8px;
+    padding:9px 13px; cursor:pointer; text-align:left; color:var(--texto);
+    font:inherit; transition:border-color .15s, background .15s;
+  }
+  .modelo:hover{border-color:#2b3a5e; background:#0f1526}
+  .modelo.ativo{border-color:var(--falando); background:#0d1a2c}
+  .modelo .rot{font-weight:600; display:block}
+  .modelo .preco{color:var(--tenue); font-size:11px}
+  .modelo.ativo .preco{color:var(--falando)}
+
+  /* ---------------------------------------------------------- historico */
+  .linha{
+    display:grid; grid-template-columns:42px 62px 1fr; gap:9px;
+    padding:7px 0; border-bottom:1px solid #101830; align-items:baseline;
+  }
+  .linha:last-child{border-bottom:0}
+  .hora{color:var(--tenue); font-size:11px; font-variant-numeric:tabular-nums}
+  .tipo{
+    font-size:10px; text-transform:uppercase; letter-spacing:.5px;
+    color:var(--tenue); border:1px solid var(--borda); border-radius:4px;
+    padding:0 5px; text-align:center;
+  }
+  .tipo.claude{color:var(--pensando); border-color:#2e2a5c}
+  .tipo.reflexo{color:var(--ouvindo); border-color:#1d4d3f}
+  .pedido{color:var(--texto)}
+  .resposta{color:var(--fraco); font-size:12px}
+
+  /* ------------------------------------------------------------- escuta */
+  .trecho{
+    background:#080d18; border-left:2px solid #1d2740; border-radius:0 6px 6px 0;
+    padding:6px 10px; margin-bottom:6px;
+  }
+  .trecho .quando{color:var(--tenue); font-size:10px; letter-spacing:.4px}
+  .trecho .txt{color:var(--fraco); font-size:12px}
+  .aviso{
+    background:#170f0a; border:1px solid #3d2a14; color:#d9a441;
+    border-radius:7px; padding:9px 11px; font-size:11.5px; line-height:1.5;
+  }
+
+  /* ------------------------------------------------------------ direita */
+  .lado{background:#070b14; border-left:1px solid var(--borda); display:flex;
+        flex-direction:column}
+  .orbe{height:230px; border-bottom:1px solid var(--borda); position:relative;
+        flex:none; background:var(--fundo)}
+  .orbe iframe{width:100%; height:100%; border:0; display:block}
+  .lado .conteudo{padding:15px 16px; overflow-y:auto}
+  .lado .conteudo::-webkit-scrollbar{width:9px}
+  .lado .conteudo::-webkit-scrollbar-thumb{background:#1b2540; border-radius:9px}
+
+  .par{display:flex; justify-content:space-between; gap:10px; padding:5px 0;
+       border-bottom:1px solid #0e1526; font-size:12px}
+  .par:last-child{border-bottom:0}
+  .par .k{color:var(--tenue)}
+  .par .v{color:var(--texto); text-align:right; font-variant-numeric:tabular-nums}
+  .par .v.sim{color:var(--ouvindo)} .par .v.nao{color:var(--tenue)}
+
+  .interruptores{display:flex; flex-direction:column; gap:7px; margin-top:4px}
+  .chave{
+    display:flex; align-items:center; gap:9px; background:var(--carta);
+    border:1px solid var(--borda); border-radius:8px; padding:9px 11px;
+    cursor:pointer; color:var(--texto); font:inherit; text-align:left; width:100%;
+  }
+  .chave:hover{border-color:#2b3a5e}
+  .chave .bola{width:9px;height:9px;border-radius:50%;background:#33405e;flex:none}
+  .chave.on .bola{background:var(--ouvindo); box-shadow:0 0 8px var(--ouvindo)}
+  .chave .txt{flex:1}
+  .chave .est{font-size:11px; color:var(--tenue)}
+  .chave.on .est{color:var(--ouvindo)}
+
+  .campo{display:flex; gap:7px; margin-top:12px}
+  .campo input{
+    flex:1; background:#080d18; border:1px solid var(--borda); border-radius:7px;
+    color:var(--texto); padding:9px 11px; font:inherit; outline:none;
+  }
+  .campo input:focus{border-color:#2b3a5e}
+  .campo button{
+    background:#132441; border:1px solid #23406e; color:var(--falando);
+    border-radius:7px; padding:0 14px; font:inherit; font-weight:600; cursor:pointer;
+  }
+  .campo button:hover{background:#172d51}
+  .vazio{color:var(--tenue); font-size:12px; font-style:italic}
+</style>
+</head>
+<body>
+<div class="tela">
+
+  <!-- ------------------------------------------------- coluna principal -->
+  <div class="coluna">
+    <header>
+      <h1 id="nome">Taylor</h1>
+      <span class="pastilha repouso" id="pastilha"><b></b><span id="rotulo">repouso</span></span>
+      <span class="sub" id="resumoVisao"></span>
+    </header>
+
+    <h2>Rotas — por onde um pedido sai</h2>
+    <div class="rotas" id="rotas"></div>
+
+    <h2>O cérebro — qual modelo responde</h2>
+    <div class="modelos" id="modelos"></div>
+    <div class="sub" style="margin-top:8px" id="notaModelo"></div>
+
+    <h2>O que passou por aqui</h2>
+    <div id="historico"></div>
+  </div>
+
+  <!-- ------------------------------------------------------- lado direito -->
+  <div class="lado">
+    <div class="orbe"><iframe id="orbe" src="orbe.html" scrolling="no"></iframe></div>
+    <div class="conteudo">
+
+      <h2 style="margin-top:0">Agora</h2>
+      <div id="agora"></div>
+
+      <h2>Ligar e desligar</h2>
+      <div class="interruptores" id="chaves"></div>
+
+      <h2>Ouvido por perto</h2>
+      <div id="avisoEscuta"></div>
+      <div id="trechos"></div>
+
+      <div class="campo">
+        <input id="pedido" placeholder="pedir sem falar…" autocomplete="off">
+        <button id="enviar">↵</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+
+// A ponte pode não estar pronta no primeiro instante: o pywebview injeta
+// window.pywebview.api depois que a página carrega. Chamar antes disso é o
+// jeito mais comum de o painel nascer morto sem erro visível.
+function api(){
+  return (window.pywebview && window.pywebview.api) ? window.pywebview.api : null;
+}
+
+const el = id => document.getElementById(id);
+const esc = t => String(t == null ? "" : t)
+  .replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+
+let ultimoEstado = "";
+
+function pintar(d){
+  if (!d || d.erro) return;
+
+  el("nome").textContent = d.nome;
+
+  // ------------------------------------------------------------- estado
+  const est = d.atendendo && d.estado === "repouso" ? "ouvindo" : d.estado;
+  el("pastilha").className = "pastilha " + est;
+  el("rotulo").textContent = est;
+  if (est !== ultimoEstado){
+    ultimoEstado = est;
+    // a esfera do canto é a MESMA do orbe.html, dirigida pela mesma API
+    try {
+      const q = el("orbe").contentWindow;
+      if (q && q.orion) q.orion.estado(est);
+    } catch(e){}
+  }
+  el("resumoVisao").textContent = d.visao.ligada ? d.visao.resumo : "";
+
+  // -------------------------------------------------------------- rotas
+  el("rotas").innerHTML = d.rotas.map(r => `
+    <div class="rota ${r.ligado ? "on" : ""}">
+      <div class="topo">
+        <span class="luz"></span>
+        <span class="nome">${esc(r.nome)}</span>
+        <span class="modo ${esc(r.modo.replace(" ",""))}">${esc(r.modo)}</span>
+      </div>
+      <div class="desc">${esc(r.descricao)}</div>
+      <div class="custo">${esc(r.custo)}</div>
+    </div>`).join("");
+
+  // ------------------------------------------------------------ modelos
+  const c = d.cerebro;
+  el("modelos").innerHTML = c.modelos.map(m => `
+    <button class="modelo ${m.id === c.modelo ? "ativo" : ""}" data-modelo="${esc(m.id)}">
+      <span class="rot">${esc(m.rotulo)}</span>
+      <span class="preco">US$ ${m.medido.toFixed(4)} na mesma pergunta</span>
+    </button>`).join("");
+  el("notaModelo").textContent =
+    `${c.perguntas} pergunta${c.perguntas === 1 ? "" : "s"} nesta sessão, ` +
+    `US$ ${c.gasto_sessao.toFixed(4)} no total. ` +
+    `Trocar de modelo derruba o cérebro; a próxima pergunta paga a subida.`;
+
+  // ------------------------------------------------------------- agora
+  el("agora").innerHTML = [
+    ["cérebro", c.vivo ? "quente" : "dormindo", c.vivo],
+    ["modelo", c.modelo || "padrão da conta", null],
+    ["última pergunta", "US$ " + c.ultimo_custo.toFixed(4), null],
+    ["atende por", d.wake.ligado ? `"${d.wake.palavra}"` : "só Ctrl+Alt+J", d.wake.ligado],
+    ["limiar do nome", d.wake.limiar + " (direto acima de " + d.wake.direta + ")", null],
+    ["voz", d.voz.voz.replace("pt-BR-","").replace("Neural","") + " " + d.voz.velocidade, null],
+    ["só a sua voz", d.biometria.so_minha_voz ? "sim" : "não", d.biometria.so_minha_voz],
+    ["rosto cadastrado", d.biometria.rosto_cadastrado ? "sim" : "não", d.biometria.rosto_cadastrado],
+    ["te vejo agora", d.visao.ligada ? (d.visao.presente ? "sim" : "não") : "câmera desligada",
+      d.visao.ligada && d.visao.presente],
+  ].map(([k,v,ok]) => `<div class="par"><span class="k">${esc(k)}</span>
+      <span class="v ${ok === true ? "sim" : ok === false ? "nao" : ""}">${esc(v)}</span></div>`).join("");
+
+  // -------------------------------------------------------------- chaves
+  el("chaves").innerHTML = [
+    ["escuta", "Ouvir a sala", d.escuta.ligada,
+      d.escuta.ligada ? `janela de ${d.escuta.janela_min} min` : "desligada"],
+    ["visao", "Ver pela câmera", d.visao.ligada,
+      d.visao.ligada ? `olhada a cada ${d.visao.intervalo}s` : "desligada"],
+    ["registrar", "Guardar em disco", d.escuta.registrando,
+      d.escuta.registrando ? "logs/ouvido.jsonl" : "só na memória"],
+  ].map(([k,t,on,e]) => `
+    <button class="chave ${on ? "on" : ""}" data-chave="${k}">
+      <span class="bola"></span><span class="txt">${esc(t)}</span>
+      <span class="est">${esc(e)}</span>
+    </button>`).join("");
+
+  // ------------------------------------------------------------- escuta
+  el("avisoEscuta").innerHTML = d.escuta.ligada
+    ? `<div class="aviso">Isto é <b>contexto, nunca comando</b>: nada aqui
+       executa nada. E pega quem mais falar por perto — a TV inclusive.</div>`
+    : "";
+  el("trechos").innerHTML = d.escuta.trechos.length
+    ? d.escuta.trechos.slice().reverse().map(t => `
+        <div class="trecho">
+          <div class="quando">${esc(t.quando)} · ${t.segundos}s</div>
+          <div class="txt">${esc(t.texto)}</div>
+        </div>`).join("")
+    : `<div class="vazio">${d.escuta.ligada ? "nada dito por perto ainda" : ""}</div>`;
+
+  // ----------------------------------------------------------- historico
+  el("historico").innerHTML = d.historico.length
+    ? d.historico.map(h => `
+        <div class="linha">
+          <span class="hora">${esc(h.quando)}</span>
+          <span class="tipo ${esc(h.tipo)}">${esc(h.tipo)}</span>
+          <span><span class="pedido">${esc(h.pedido)}</span><br>
+                <span class="resposta">${esc(h.resposta)}</span></span>
+        </div>`).join("")
+    : `<div class="vazio">nada ainda</div>`;
+}
+
+// ------------------------------------------------------------------ cliques
+document.addEventListener("click", async ev => {
+  const m = ev.target.closest("[data-modelo]");
+  if (m && api()){ await api().trocar_modelo(m.dataset.modelo); return atualizar(); }
+  const c = ev.target.closest("[data-chave]");
+  if (c && api()){ await api().alternar(c.dataset.chave); return atualizar(); }
+});
+
+async function enviar(){
+  const campo = el("pedido");
+  const texto = campo.value.trim();
+  if (!texto || !api()) return;
+  campo.value = "";
+  await api().perguntar(texto);
+  setTimeout(atualizar, 400);
+}
+el("enviar").addEventListener("click", enviar);
+el("pedido").addEventListener("keydown", e => { if (e.key === "Enter") enviar(); });
+
+// ------------------------------------------------------------------ ciclo
+async function atualizar(){
+  const a = api();
+  if (!a) return;
+  try { pintar(await a.estado()); } catch(e){}
+}
+// O primeiro tique espera a ponte existir; sem isso o painel abre vazio e
+// parece quebrado, quando na verdade só chegou cedo demais.
+(function esperar(){
+  if (api()) { atualizar(); setInterval(atualizar, 1200); }
+  else setTimeout(esperar, 120);
+})();
+</script>
+</body>
+</html>

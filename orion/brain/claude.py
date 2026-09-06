@@ -123,6 +123,11 @@ class Cerebro:
         self._trava = threading.Lock()
         self.sessao: str | None = None
         self.ultimo_custo = 0.0
+        # Somados desde que o programa subiu. O painel mostra isto, e ver o
+        # numero subir e o que faz alguem reparar que "que horas sao" nao
+        # deveria estar acordando um modelo de linguagem.
+        self.gasto_sessao = 0.0
+        self.perguntas_feitas = 0
 
     # ------------------------------------------------------------- processo
     def _comando(self) -> list[str]:
@@ -313,6 +318,8 @@ class Cerebro:
         if sessao:
             self.sessao = sessao
         self.ultimo_custo = float(evento.get("total_cost_usd") or 0.0)
+        self.gasto_sessao += self.ultimo_custo
+        self.perguntas_feitas += 1
         duracao = (evento.get("duration_ms") or 0) / 1000
         log.info("tarefa concluida em %.1f s (US$ %.4f)", duracao, self.ultimo_custo)
 

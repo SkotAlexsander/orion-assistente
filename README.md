@@ -75,6 +75,7 @@ Ou, para ver os logs enquanto ele trabalha:
 | Testar os reflexos | `python teste_reflexos.py` |
 | Testar lembretes e conversa | `python teste_dialogo.py` |
 | **Testar a escuta** (VAD, corte, ruído) | `python teste_escuta.py` |
+| **Abrir o painel** | bandeja → Painel, ou *"abre o painel"* |
 | **Testar o wake word ao vivo** | `python treinar_wake/testar.py` |
 
 **Como chamar:** diga o nome dela, aperte **Ctrl+Alt+J**, ou clique na esfera.
@@ -363,6 +364,100 @@ Ao vivo, na primeira chamada depois da mudança:
 candidato a chamado (confianca 0.89)
 aceito direto: confianca acima de 0.85
 ```
+
+## Ela ouve e vê sempre — e isso nunca vira comando
+
+Ligado por `ORION_ESCUTA_SEMPRE` e `ORION_VISAO_SEMPRE`, **desligado no código**:
+ninguém deveria clonar este projeto e ganhar um gravador de sala sem ter pedido.
+
+> **A regra que sustenta tudo:** o que entra por aqui **nunca vira ação**.
+> Executar continua exigindo o nome dela ou Ctrl+Alt+J, que passam pela
+> verificação de voz e pela confirmação de comando destrutivo. Ambiente é só
+> **contexto**. Sem isso, uma televisão ligada mandaria na máquina — e neste
+> mesmo log já houve ruído transcrito como `'Ameça!'`.
+
+E o preço honesto: **quem mais falar perto do computador também é transcrito.**
+Não há como separar — o microfone não sabe de quem é a voz antes de transcrever.
+
+### O custo é o que define o desenho
+
+| | custo medido |
+|---|---|
+| VAD contínuo | **0,46%** de um núcleo |
+| Whisper, só nos trechos com fala | ~33% de um núcleo **enquanto** há fala |
+| transcrever tudo, sem filtro | **86%** de um núcleo, o dia inteiro |
+| câmera aberta, detectando cada quadro | ~100% de um núcleo |
+| câmera aberta, olhando a cada 5 s | **4,1%** de um núcleo |
+| câmera aberta, olhando a cada 10 s | 3,9% de um núcleo |
+| abrir e fechar a câmera a cada olhada | **1,8 s** por olhada |
+
+Duas conclusões, e a segunda me surpreendeu:
+
+- **O VAD é o porteiro do Whisper.** Transcrever silêncio custa o mesmo que
+  transcrever fala, e a sala fica calada quase o tempo todo. Com o porteiro, o
+  gasto acompanha quanto se fala, não quantas horas o programa ficou ligado.
+- **Espaçar a detecção quase não economiza.** 5 s e 10 s custam praticamente o
+  mesmo, porque o gasto está em manter o *stream* aberto, não em detectar. Eu
+  tinha estimado 1,3% dividindo o custo por quadro — a conta ignorava
+  justamente a parte que domina.
+
+### Presença precisa de inércia
+
+O primeiro teste ao vivo mostrou isto, a cada cinco segundos:
+
+```
+visao: ficou vazio  ·  visao: voce apareceu  ·  visao: ficou vazio
+```
+
+Virar a cabeça não é sair da sala. Aparecer é imediato; **sumir só depois de
+insistir por 40 s** (`ORION_VISAO_AUSENTE_APOS`). O texto do que se ouve não vai
+para o log — ele fica em disco para sempre, e isto é tudo o que for falado por
+perto. Fica só a evidência de que funcionou; para guardar o texto,
+`ORION_ESCUTA_REGISTRAR=true`.
+
+---
+
+## O painel
+
+```bat
+REM na bandeja: clique direito -> Painel      ou, falando: "abre o painel"
+```
+
+A ideia veio do [OpenJarvis](https://github.com/open-jarvis/OpenJarvis), que
+organiza um assistente em agentes com três modos de execução e não amarra tudo
+a um único modelo. As duas coisas **já existiam aqui**, espalhadas pelo código,
+sem nome e sem lugar para olhar. O painel não inventa mecânica: dá nome ao que
+já roda, mostra quanto cada caminho custa, e deixa trocar o que dá para trocar
+sem abrir o `.env` e reiniciar.
+
+| modo | rotas |
+|---|---|
+| **sob demanda** | Reflexos, Memória, Tela, Cérebro |
+| **agendado** | Lembretes |
+| **contínuo** | Escuta, Visão |
+
+A esfera aparece no canto do painel — o mesmo `orbe.html`, num iframe, dirigido
+pelo mesmo estado. Não é uma segunda cara, é a mesma.
+
+### Não depender de uma IA só
+
+O que dá para fazer **hoje**, medido na mesma pergunta trivial:
+
+| modelo | tempo | custo | resposta |
+|---|---|---|---|
+| padrão da conta | 4,8 s | US$ 0,3684 | "Fevereiro tem 29 dias em anos bissextos." |
+| **haiku** | 5,0 s | **US$ 0,0694** | "Fevereiro tem 29 dias em um ano bissexto." |
+| sonnet | 5,5 s | US$ 0,2699 | idem |
+
+Mesma resposta, mesmo tempo, **5,3× mais barato**. O painel troca o modelo ao
+vivo com o preço ao lado.
+
+O que **não** dá: manter dois cérebros quentes ao mesmo tempo. Cada processo do
+Claude ocupa 200–420 MB, e esta máquina tem 15,4 GB com 2,8 GB livres. Então o
+que se entrega é a escolha, visível — não um roteador automático que eu não
+teria como sustentar em memória.
+
+---
 
 ## Lembretes e mídia
 

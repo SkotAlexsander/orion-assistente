@@ -24,7 +24,7 @@ import threading
 import time
 from datetime import datetime
 
-from . import config, falas, memoria, notificar, tela, voz
+from . import config, falas, memoria, notificar, percepcao, tela, voz
 from .audio import transcricao
 from .audio.locutor import Porteiro
 from .audio.ouvido import Ouvido
@@ -58,11 +58,36 @@ class Orion:
         self.agenda = Agenda(self._lembrete_disparou)
         self.porteiro = Porteiro()      # so a sua voz
         self.presenca = Presenca()      # voce esta na frente do PC?
+        # O que ela ouve e ve sem ninguem ter chamado. Entra como CONTEXTO;
+        # nada daqui executa coisa nenhuma -- ver orion/percepcao.py.
+        self.percepcao = percepcao.Percepcao(ocupado=self._atendendo_agora)
         self.ultima_fala = ""      # para o "repete"
         self._ultimo_uso = time.time()
         self.ultimo_pedido = ""
         self._atendendo = threading.Lock()
         self._vivo = threading.Event()
+
+    def abrir_painel(self) -> bool:
+        """Abre a janela do painel. Nao mexe em nada do que ja roda.
+
+        Precisa acontecer na thread do webview -- criar janela de outra thread
+        e o jeito classico de travar o processo inteiro sem erro nenhum.
+        """
+        from . import painel
+
+        try:
+            return painel.abrir(self)
+        except Exception:  # noqa: BLE001
+            log.exception("nao consegui abrir o painel")
+            return False
+
+    def _atendendo_agora(self) -> bool:
+        """True enquanto ha um pedido em curso.
+
+        A escuta de ambiente consulta isto para sair da frente: as duas
+        transcricoes usam a mesma CPU, e a que voce esta esperando ganha.
+        """
+        return self._atendendo.locked()
 
     # ------------------------------------------------------------------ fala
     def falar(self, texto: str) -> None:
@@ -353,6 +378,12 @@ class Orion:
                 self.falar("Ainda nao falei nada.")
             return True
 
+        chave_painel = reflexos.normalizar(texto)
+        if re.search(r"(abr[ei]|mostra|ver).*painel", chave_painel):
+            self.falar("Abrindo o painel." if self.abrir_painel()
+                       else "Nao consegui abrir o painel.")
+            return True
+
         if self._tentar_lembrete(texto):
             return True
 
@@ -406,9 +437,15 @@ class Orion:
         caixa: dict[str, str] = {}
         pronto = threading.Event()
 
+        # O que ela ouviu e viu vai JUNTO do pedido, e nao no prompt fixo:
+        # muda a cada minuto, e o prompt fixo e reenviado sem mudar. Assim a
+        # pergunta de agora carrega o estado de agora.
+        ambiente = self.percepcao.para_o_prompt()
+        pedido = texto + ambiente if ambiente else texto
+
         def trabalhar() -> None:
             try:
-                caixa["resposta"] = self.cerebro.perguntar(texto)
+                caixa["resposta"] = self.cerebro.perguntar(pedido)
             except Exception as erro:  # noqa: BLE001
                 log.exception("cerebro falhou")
                 caixa["resposta"] = f"Nao consegui: {erro}"
@@ -499,6 +536,10 @@ class Orion:
                 # respiracao suave na esfera enquanto ele esta so escutando
                 if not voz.esta_falando():
                     self.ui.nivel(min(1.0, self.ouvido.nivel / 0.25) * 0.35)
+                # O MESMO bloco vai para os dois. Uma segunda leitura da
+                # fila faria cada consumidor pegar metade dos blocos, e os
+                # dois funcionariam mal sem dar erro nenhum.
+                self.percepcao.escuta.ouvir(bloco)
                 if self.vigia.ouviu(bloco):
                     threading.Thread(target=self.atender, name="atendente",
                                      daemon=True).start()
@@ -623,6 +664,7 @@ class Orion:
             menu = pystray.Menu(
                 pystray.MenuItem("Falar agora", lambda: self.acordar_manual()),
                 pystray.MenuItem("Mostrar / esconder", lambda: self.ui.alternar()),
+                pystray.MenuItem("Painel", lambda: self.abrir_painel()),
                 pystray.MenuItem("Esquecer o contexto", lambda: self.cerebro.esquecer()),
                 pystray.MenuItem("Sair", lambda: self.encerrar()),
             )
@@ -655,6 +697,10 @@ class Orion:
                          daemon=True).start()
         threading.Thread(target=self._preparar_falas, name="cache-falas",
                          daemon=True).start()
+        # A percepcao sobe DEPOIS do vigia: abrir a camera leva quase dois
+        # segundos, e nada disso pode atrasar o momento em que chamar funciona.
+        threading.Thread(target=self.percepcao.comecar, name="percepcao",
+                         daemon=True).start()
 
         self.falar(falas.frase("online", alvo=config.NOME))
         while self._vivo.is_set():
@@ -664,6 +710,7 @@ class Orion:
         log.info("encerrando")
         self._vivo.clear()
         voz.calar()
+        self.percepcao.parar()    # solta a camera; a luz apaga
         self.ouvido.fechar()
         self.cerebro.esquecer()   # derruba o processo do Claude junto
         icone = getattr(self, "_icone", None)
